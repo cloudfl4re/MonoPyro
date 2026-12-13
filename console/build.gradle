@@ -1,0 +1,43 @@
+base.archivesName = 'MonoPyro-Console'
+evaluationDependsOn(':core')
+
+dependencies {
+    compileOnly project(':core')
+    compileOnly rootProject.fileTree('lib/client') { include '*.jar' }
+}
+
+neoForge {
+    mods {
+        monopyro {
+            sourceSet project(':core').sourceSets.main
+        }
+        monopyro_console { sourceSet sourceSets.main }
+    }
+    runs {
+        client {
+            client()
+            gameDirectory = rootProject.file('run-client')
+            jvmArgument '-Xmx2600m'
+            jvmArgument '-Dfile.encoding=UTF-8'
+            if (project.hasProperty('join')) {
+                programArgument '--quickPlayMultiplayer'
+                programArgument project.property('join').toString()
+            }
+            if (project.hasProperty('world')) {
+                programArgument '--quickPlaySingleplayer'
+                programArgument project.property('world').toString()
+            }
+            if (project.hasProperty('player')) {
+                programArgument '--username'
+                programArgument project.property('player').toString()
+            }
+        }
+    }
+}
+
+tasks.register('prepareDevMods', Copy) {
+    from rootProject.file('lib/client')
+    include '*.jar'
+    into rootProject.file('run-client/mods')
+}
+tasks.named('runClient') { dependsOn 'prepareDevMods' }

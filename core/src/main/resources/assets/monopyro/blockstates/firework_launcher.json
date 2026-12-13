@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "powered=false": {
+      "model": "monopyro:block/firework_launcher"
+    },
+    "powered=true": {
+      "model": "monopyro:block/firework_launcher_on"
+    }
+  }
+}

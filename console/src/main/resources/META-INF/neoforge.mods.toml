@@ -1,0 +1,37 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="GPL-3.0-only"
+
+[[mods]]
+modId="monopyro_console"
+version="${mod_version}"
+displayName="MonoPyro Console"
+authors="cloudfl4re"
+description='''MonoPyro 管理员专用客户端控台，支持屏幕面板及可移动的共享世界面板。未安装 MonoPyro 核心时控台暂不启用，安装核心后重启游戏即可使用。'''
+
+[[dependencies.monopyro_console]]
+modId="monopyro"
+type="optional"
+versionRange="[1.0.0,2)"
+ordering="AFTER"
+side="CLIENT"
+
+[[dependencies.monopyro_console]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+side="CLIENT"
+
+[[dependencies.monopyro_console]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.251,21.2)"
+side="CLIENT"
+
+[[dependencies.monopyro_console]]
+modId="arcworld"
+type="required"
+versionRange="[1.0.0,2)"
+ordering="AFTER"
+side="CLIENT"
+reason="请安装 ArcWorld、ArcLib、ArcLib 3D 和 Shader Transformer。"

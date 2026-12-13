@@ -1,0 +1,44 @@
+plugins {
+    id 'base'
+    id 'net.neoforged.moddev' version '2.0.148' apply false
+}
+
+allprojects {
+    group = 'dev.cloudfl4re.monopyro'
+    version = "${mod_version}+mc1.21.1"
+}
+
+subprojects {
+    apply plugin: 'java-library'
+    apply plugin: 'net.neoforged.moddev'
+    java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+    repositories { mavenCentral() }
+    neoForge.version = project.neo_version
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = 21
+    }
+    tasks.named('processResources') {
+        inputs.property 'version', project.version
+        filesMatching('META-INF/neoforge.mods.toml') { expand(mod_version: project.version) }
+    }
+}
+
+tasks.named('assemble') {
+    dependsOn ':core:assemble', ':console:assemble'
+}
+tasks.named('check') {
+    dependsOn ':core:check', ':console:check'
+}
+tasks.register('runClient') {
+    dependsOn ':console:runClient'
+}
+tasks.register('runServer') {
+    dependsOn ':core:runServer'
+}
+tasks.register('release', Copy) {
+    dependsOn 'build'
+    from project(':core').tasks.named('jar')
+    from project(':console').tasks.named('jar')
+    into layout.projectDirectory.dir('dist')
+}

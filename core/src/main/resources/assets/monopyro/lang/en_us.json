@@ -1,0 +1,23 @@
+{
+  "itemGroup.monopyro.stage": "MonoPyro Stage Equipment",
+  "monopyro.error.not_ready": "Wait for the world to finish loading.",
+  "block.monopyro.flame_jet": "Flame Jet",
+  "block.monopyro.smoke_jet": "Smoke Jet",
+  "block.monopyro.firework_launcher": "Firework Launcher",
+  "monopyro.groups": "Device groups (%s)  %s",
+  "monopyro.result": "Processed %s entries",
+  "monopyro.error.missing": "Device or console is unavailable",
+  "monopyro.error.group_name": "Use 1 to 24 letters, numbers, periods, underscores or hyphens",
+  "monopyro.error.group_limit": "This dimension already has 256 groups",
+  "monopyro.error.unknown_group": "Unknown group",
+  "monopyro.error.name": "Use up to 32 characters for device names or 24 for console names",
+  "monopyro.error.invalid": "Check console values and selection size",
+  "monopyro.error.exists": "Group already exists",
+  "monopyro.error.busy": "Another operator is editing this console",
+  "monopyro.error.locked": "Unlock the panel first",
+  "monopyro.error.limit": "All eight console slots are occupied",
+  "monopyro.error.stale": "The console changed. Its latest state has been loaded.",
+  "monopyro.error.parameter": "Invalid value for the selected devices",
+  "monopyro.error.empty": "No loaded device selected",
+  "monopyro.error.install": "Install and enable MonoPyro Console on the operator client"
+}

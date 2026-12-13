@@ -1,0 +1,22 @@
+base.archivesName = 'MonoPyro'
+
+neoForge {
+    mods {
+        monopyro {
+            sourceSet sourceSets.main
+        }
+    }
+    runs {
+        server {
+            server()
+            gameDirectory = rootProject.file('run-server')
+            programArgument '--nogui'
+            jvmArgument '-Xmx1408m'
+            jvmArgument '-XX:ActiveProcessorCount=3'
+        }
+    }
+}
+
+tasks.named('runServer') {
+    standardInput = System.in
+}

@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "powered=false": {
+      "model": "monopyro:block/flame_jet"
+    },
+    "powered=true": {
+      "model": "monopyro:block/flame_jet_on"
+    }
+  }
+}

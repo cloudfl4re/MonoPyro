@@ -1,0 +1,23 @@
+{
+  "itemGroup.monopyro.stage": "MonoPyro 舞台设备",
+  "monopyro.error.not_ready": "世界尚未就绪，请在加载完成后执行。",
+  "block.monopyro.flame_jet": "喷火机",
+  "block.monopyro.smoke_jet": "喷烟机",
+  "block.monopyro.firework_launcher": "烟花机",
+  "monopyro.groups": "设备分组共 %s 个　%s",
+  "monopyro.result": "已处理 %s 项",
+  "monopyro.error.missing": "设备或控台已卸载或不存在",
+  "monopyro.error.group_name": "组名请使用 1 到 24 个字母、汉字、数字、点、下划线或短横线",
+  "monopyro.error.group_limit": "当前维度最多保存 256 个分组",
+  "monopyro.error.unknown_group": "找不到这个分组",
+  "monopyro.error.name": "请检查名称长度，设备名最多 32 字，控台名最多 24 字",
+  "monopyro.error.invalid": "请检查控台参数和选择数量",
+  "monopyro.error.exists": "这个分组已经存在",
+  "monopyro.error.busy": "另一位管理员正在操作这块控台",
+  "monopyro.error.locked": "请先解锁位置",
+  "monopyro.error.limit": "最多保存 8 块控台，删除不需要的布局后再试",
+  "monopyro.error.stale": "控台已由其他管理员更新，已刷新",
+  "monopyro.error.parameter": "参数超出范围或格式有误，请检查所选设备的适用范围",
+  "monopyro.error.empty": "没有选中已加载的设备",
+  "monopyro.error.install": "管理员客户端需要安装并启用 MonoPyro Console"
+}
