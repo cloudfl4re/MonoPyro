@@ -20,12 +20,18 @@ import static dev.cloudfl4re.monopyro.console.Lang.t;
 final class ColorEditor {
     private static final int CARD_X = 820, CARD_Y = 48, CARD_W = 472, CARD_H = 572;
     private static final int LEFT = 836, INNER_W = 440;
+    private static final int[] SMOKE = {0xff477a, 0xffb64c, 0x43ffd8, 0x5492ff, 0xb357ff};
+    private static final int[] CONFETTI = {0xffd054, 0xff4d6d, 0x4cc9f0, 0x52e58f, 0xc77dff};
+    private static final int[] SPARK = {0xffd97d, 0xfff8e7, 0x70d6ff, 0xff9ec4, 0xc77dff};
+    private static final int[] FIREWORK = {0xff7b1c, 0xffcc61, 0xfff7dc, 0x67cfff, 0xcc80ff};
 
     private final DeskPanel panel;
     private final ConsoleWidgets ui;
     private final Group body;
     private final DeviceKind kind;
-    private final boolean smoke;
+    private final String autoKey, customKey;
+    private final int[] colors;
+    private final int defaultColor;
     private final ConsoleDrawables.SvWheel square = ConsoleDrawables.svWheel();
     private final ConsoleDrawables.HueStrip hueStrip = ConsoleDrawables.hueStrip();
     private final ConsoleDrawables.Box swatch = ConsoleDrawables.box(0xffffff, BORDER, 1, 6);
@@ -38,12 +44,18 @@ final class ColorEditor {
     private Label infoTop;
     private Label infoBottom;
 
-    ColorEditor(DeskPanel panel, ConsoleWidgets ui, Group body, DeviceKind kind, boolean smoke) {
+    ColorEditor(DeskPanel panel, ConsoleWidgets ui, Group body, DeviceKind kind, boolean mixed) {
         this.panel = panel;
         this.ui = ui;
         this.body = body;
         this.kind = kind;
-        this.smoke = smoke;
+        boolean smoke = !mixed && kind == DeviceKind.SMOKE;
+        boolean confetti = !mixed && kind == DeviceKind.CONFETTI;
+        boolean spark = !mixed && kind == DeviceKind.SPARK;
+        autoKey = smoke ? "white_smoke" : confetti ? "confetti_auto" : spark ? "spark_auto" : "color_auto";
+        customKey = smoke ? "uplight" : "color";
+        colors = smoke ? SMOKE : confetti ? CONFETTI : spark ? SPARK : FIREWORK;
+        defaultColor = smoke ? 0xffffff : confetti || spark ? colors[0] : 0xffd170;
     }
 
     DraftInput build() {
@@ -51,19 +63,15 @@ final class ColorEditor {
         String current = panel.selection.value(Parameter.COLOR, kind);
         multiple = panel.selection.varies(Parameter.COLOR);
         automatic = current.equals("random");
-        int initial = automatic ? switch (kind) {
-            case FLAME -> 0xff881e;
-            case FIREWORK -> 0xffd170;
-            case SMOKE -> 0xffffff;
-        } : Integer.parseInt(current, 16);
+        int initial = automatic ? defaultColor : Integer.parseInt(current, 16);
         read(initial);
 
         title = ui.text(body, titleText(), LEFT, 588, 300, 22, .94f, INK, Align.left);
 
-        ui.button(body, t(smoke ? "white_smoke" : "color_auto"), LEFT, 550, 218, 28,
+        ui.button(body, t(autoKey), LEFT, 550, 218, 28,
                 () -> panel.change(() -> panel.selection.patch.putString("color", "random"), Dashboard.Section.INSPECTOR),
                 () -> automatic && !multiple, () -> !panel.busy, false, false);
-        ui.button(body, t(smoke ? "uplight" : "color"), LEFT + 222, 550, 218, 28,
+        ui.button(body, t(customKey), LEFT + 222, 550, 218, 28,
                 this::pick,
                 () -> !automatic || multiple, () -> !panel.busy, false, false);
 
@@ -91,9 +99,6 @@ final class ColorEditor {
         });
 
         ui.text(body, t("presets"), LEFT, 184, 200, 18, .80f, SECONDARY, Align.left);
-        int[] colors = smoke
-                ? new int[]{0xff477a, 0xffb64c, 0x43ffd8, 0x5492ff, 0xb357ff}
-                : new int[]{0xff7b1c, 0xffcc61, 0xfff7dc, 0x67cfff, 0xcc80ff};
         for (int i = 0; i < colors.length; i++) {
             int value = colors[i];
             ui.swatchButton(body, value, LEFT + i * 89, 142, 82, 34, () -> {
@@ -122,8 +127,7 @@ final class ColorEditor {
     }
 
     private String titleText() {
-        String key = multiple ? "color_mixed" : smoke ? automatic ? "white_smoke" : "uplight" : automatic ? "color_auto" : "color";
-        return t(key);
+        return t(multiple ? "color_mixed" : automatic ? autoKey : customKey);
     }
 
     private void applyHex(String text) {

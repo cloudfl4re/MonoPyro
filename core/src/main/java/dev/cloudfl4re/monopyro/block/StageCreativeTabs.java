@@ -12,16 +12,17 @@ import net.neoforged.neoforge.registries.DeferredRegister;
 
 final class StageCreativeTabs {
     static void register(IEventBus bus, DeferredRegister.Items devices) {
+        var machines = devices.getEntries().stream().filter(item -> item != StageBlocks.PYRO_BINDER).toList();
         var tabs = DeferredRegister.create(Registries.CREATIVE_MODE_TAB, MonoPyro.ID);
         tabs.register("stage", () -> CreativeModeTab.builder()
                 .title(Component.translatable("itemGroup.monopyro.stage"))
                 .icon(() -> new ItemStack(StageBlocks.FLAME.get()))
-                .displayItems(devices.getEntries())
+                .displayItems(machines)
                 .build());
         tabs.register(bus);
         bus.addListener((BuildCreativeModeTabContentsEvent event) -> {
             if (event.getTabKey() == CreativeModeTabs.REDSTONE_BLOCKS) {
-                devices.getEntries().forEach(device -> event.accept(device.get()));
+                machines.forEach(device -> event.accept(device.get()));
             }
         });
     }

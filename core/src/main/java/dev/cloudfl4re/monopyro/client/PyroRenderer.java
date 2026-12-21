@@ -5,10 +5,12 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import java.nio.FloatBuffer;
+import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
+import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
@@ -21,6 +23,7 @@ final class PyroRenderer {
     private static final Matrix4f CLIP_MATRIX = new Matrix4f();
     private static final Matrix4f SAVED_PROJ = new Matrix4f();
     private static final FrustumIntersection FRUSTUM = new FrustumIntersection();
+    private static final JetPass JETS = new JetPass();
     private static final float[] DEPTH_VIEWPORT = new float[4];
     private static final float[] COLOR_SCRATCH = new float[4];
     private static final float[] LIFE_COLOR_SCRATCH = new float[4];
@@ -31,6 +34,8 @@ final class PyroRenderer {
 
     private static final int[] SMOKE_IDX = new int[PyroPool.MAX_PARTICLES];
     private static final float[] SMOKE_DIST = new float[PyroPool.MAX_PARTICLES];
+    private static final int[] CONFETTI_IDX = new int[PyroPool.MAX_PARTICLES];
+    private static final float[] CONFETTI_DIST = new float[PyroPool.MAX_PARTICLES];
     private static final int[] FLAME_IDX = new int[PyroPool.MAX_PARTICLES];
     private static final int[] GLOW_IDX = new int[PyroPool.MAX_PARTICLES];
     private static final int[] SORT_STACK = new int[64];
@@ -42,9 +47,10 @@ final class PyroRenderer {
 
     static void invalidatePipeline() {
         pipelineWarmed = false;
+        JETS.clear();
     }
 
-    static void render(RenderLevelStageEvent event, PyroPool pool) {
+    static void render(RenderLevelStageEvent event, PyroPool pool, List<Sequence> active) {
         if (IrisCompat.shadowPass()) return;
         boolean afterLevel = IrisCompat.shaderPackActive() || Minecraft.useShaderTransparency();
         var stage = event.getStage();
@@ -54,29 +60,47 @@ final class PyroRenderer {
             if (stage != RenderLevelStageEvent.Stage.AFTER_WEATHER) return;
         }
 
-        if (PyroShaders.smoke() == null || PyroShaders.flame() == null
+        if (PyroShaders.smoke() == null || PyroShaders.confetti() == null || PyroShaders.flame() == null
                 || PyroShaders.glow() == null || PyroShaders.trail() == null) {
             return;
         }
 
         var mc = Minecraft.getInstance();
         if (mc.level == null) return;
+        boolean empty = pool.isEmpty() && active.isEmpty();
+        if (pipelineWarmed && empty) return;
 
+        setWorldMatrices(event);
         if (!pipelineWarmed) {
             if (afterLevel) {
                 warmPipelineAfterLevel(event, mc);
             } else {
-                warmPipeline(event, mc, false);
+                warmPipeline(mc);
             }
             pipelineWarmed = true;
         }
-        if (pool.isEmpty()) return;
+        if (empty) return;
 
         if (afterLevel) {
-            renderAfterLevel(event, pool, mc);
+            renderAfterLevel(event, pool, mc, active);
         } else {
-            renderDirect(event, pool, mc, false);
+            renderDirect(event, pool, mc, active);
         }
+    }
+
+    private static void setWorldMatrices(RenderLevelStageEvent event) {
+        var p = event.getProjectionMatrix();
+        float scaleX = Vector3f.length(p.m00(), p.m10(), p.m20());
+        float scaleY = Vector3f.length(p.m01(), p.m11(), p.m21());
+        float depthScale = -p.m22() / p.m23();
+        float depthOffset = Math.fma(depthScale, p.m33(), p.m32());
+        PROJ_MATRIX.zero().m00(scaleX).m11(scaleY).m22(depthScale).m23(-1f).m32(depthOffset);
+        VIEW_MATRIX.set(
+                p.m00() / scaleX, p.m01() / scaleY, -p.m03(), 0f,
+                p.m10() / scaleX, p.m11() / scaleY, -p.m13(), 0f,
+                p.m20() / scaleX, p.m21() / scaleY, -p.m23(), 0f,
+                p.m30() / scaleX, p.m31() / scaleY, -p.m33(), 1f
+        ).mul(event.getModelViewMatrix());
     }
 
     private static void warmPipelineAfterLevel(RenderLevelStageEvent event, Minecraft mc) {
@@ -95,7 +119,7 @@ final class PyroRenderer {
             RenderSystem.setProjectionMatrix(event.getProjectionMatrix(), sorting);
             RenderSystem.enableDepthTest();
             RenderSystem.depthFunc(GL11.GL_LEQUAL);
-            warmPipeline(event, mc, true);
+            warmPipeline(mc);
         } finally {
             viewStack.popMatrix();
             RenderSystem.applyModelViewMatrix();
@@ -107,7 +131,7 @@ final class PyroRenderer {
         }
     }
 
-    private static void warmPipeline(RenderLevelStageEvent event, Minecraft mc, boolean iris) {
+    private static void warmPipeline(Minecraft mc) {
         PyroGpuCache.prewarm();
         FloatBuffer inst = PyroGpuCache.acquireInstanceStaging(1);
         for (int i = 0; i < PyroGpuCache.INSTANCE_FLOATS; i++) inst.put(0f);
@@ -116,13 +140,6 @@ final class PyroRenderer {
         FloatBuffer tr = PyroGpuCache.acquireTrailStaging(3);
         for (int i = 0; i < PyroGpuCache.TRAIL_FLOATS * 3; i++) tr.put(0f);
         PyroGpuCache.uploadTrailVertices(tr, 3);
-
-        if (iris) {
-            VIEW_MATRIX.set(event.getModelViewMatrix());
-        } else {
-            VIEW_MATRIX.set(RenderSystem.getModelViewMatrix()).mul(event.getPoseStack().last().pose());
-        }
-        PROJ_MATRIX.set(event.getProjectionMatrix());
 
         int prevTex0 = RenderSystem.getShaderTexture(0);
         int prevTex1 = RenderSystem.getShaderTexture(1);
@@ -137,6 +154,7 @@ final class PyroRenderer {
         try {
             drawBillboardPass(mc, PyroShaders.smoke(), PyroGpuCache.TEX_VAPOR, true, depthReady, false,
                     1.0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0, 1);
+            drawConfetti(mc, PyroShaders.confetti(), 0f, 0, 1);
             drawBillboardPass(mc, PyroShaders.flame(), PyroGpuCache.TEX_FLAME, true, depthReady, true,
                     1.0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0, 1);
             drawTrailsPass(mc, PyroShaders.trail(), 3);
@@ -158,7 +176,7 @@ final class PyroRenderer {
         }
     }
 
-    private static void renderAfterLevel(RenderLevelStageEvent event, PyroPool pool, Minecraft mc) {
+    private static void renderAfterLevel(RenderLevelStageEvent event, PyroPool pool, Minecraft mc, List<Sequence> active) {
         SAVED_PROJ.set(RenderSystem.getProjectionMatrix());
         var sorting = RenderSystem.getVertexSorting();
         var prevShader = RenderSystem.getShader();
@@ -174,7 +192,7 @@ final class PyroRenderer {
             RenderSystem.setProjectionMatrix(event.getProjectionMatrix(), sorting);
             RenderSystem.enableDepthTest();
             RenderSystem.depthFunc(GL11.GL_LEQUAL);
-            renderDirect(event, pool, mc, true);
+            renderDirect(event, pool, mc, active);
         } finally {
             viewStack.popMatrix();
             RenderSystem.applyModelViewMatrix();
@@ -186,19 +204,14 @@ final class PyroRenderer {
         }
     }
 
-    private static void renderDirect(RenderLevelStageEvent event, PyroPool pool, Minecraft mc, boolean iris) {
+    private static void renderDirect(RenderLevelStageEvent event, PyroPool pool, Minecraft mc,
+                                     List<Sequence> active) {
         float pt = event.getPartialTick().getGameTimeDeltaPartialTick(false);
         var camPos = event.getCamera().getPosition();
         float anchorOffX = (float) (pool.anchorX - camPos.x);
         float anchorOffY = (float) (pool.anchorY - camPos.y);
         float anchorOffZ = (float) (pool.anchorZ - camPos.z);
 
-        if (iris) {
-            VIEW_MATRIX.set(event.getModelViewMatrix());
-        } else {
-            VIEW_MATRIX.set(RenderSystem.getModelViewMatrix()).mul(event.getPoseStack().last().pose());
-        }
-        PROJ_MATRIX.set(event.getProjectionMatrix());
         CLIP_MATRIX.set(PROJ_MATRIX).mul(VIEW_MATRIX);
         FRUSTUM.set(CLIP_MATRIX);
 
@@ -218,6 +231,7 @@ final class PyroRenderer {
         }
 
         int smokeCount = 0;
+        int confettiCount = 0;
         int flameCount = 0;
         int glowCount = 0;
 
@@ -228,9 +242,10 @@ final class PyroRenderer {
             float rz = pool.prevZ[i] + (pool.pz[i] - pool.prevZ[i]) * pt + anchorOffZ;
             ParticleLayer kind = ParticleLayer.VALUES[pool.layer[i]];
             float t = Math.clamp((pool.age[i] + pt) / pool.maxAge[i], 0f, 1f);
-            float sz = pool.size[i] * kind.sampleSize(t);
+            float sz = pool.settled[i] != 0 ? pool.size[i] : pool.size[i] * kind.sampleSize(t);
             if (sz <= 1e-4f) continue;
-            float bound = kind.stretched ? sz * kind.lengthScale + 0.5f : sz * 1.15f;
+            float bound = kind.pass == ParticleLayer.Pass.CONFETTI ? sz * (pool.aspect[i] * 1.1f + 1f)
+                    : kind.stretched ? sz * kind.lengthScale + 0.5f : sz * 1.15f;
             if (!FRUSTUM.testSphere(rx, ry, rz, bound)) continue;
             switch (kind.pass) {
                 case SMOKE -> {
@@ -238,25 +253,37 @@ final class PyroRenderer {
                     SMOKE_DIST[smokeCount] = rx * rx + ry * ry + rz * rz;
                     smokeCount++;
                 }
+                case CONFETTI -> {
+                    CONFETTI_IDX[confettiCount] = i;
+                    CONFETTI_DIST[confettiCount] = rx * rx + ry * ry + rz * rz;
+                    confettiCount++;
+                }
                 case FLAME -> FLAME_IDX[flameCount++] = i;
                 case GLOW -> GLOW_IDX[glowCount++] = i;
             }
         }
 
-        if (smokeCount > 1) {
-            sortSmokeBackToFront(smokeCount, pool.order);
-        }
+        if (smokeCount > 1) sortBackToFront(SMOKE_IDX, SMOKE_DIST, smokeCount, pool.order);
+        if (confettiCount > 1) sortBackToFront(CONFETTI_IDX, CONFETTI_DIST, confettiCount, pool.order);
 
-        int visibleBillboards = smokeCount + flameCount + glowCount;
+        int visibleParticles = smokeCount + confettiCount + flameCount + glowCount;
         int trailVerts = buildTrailBuffer(pool, pt, anchorOffX, anchorOffY, anchorOffZ);
-        if (visibleBillboards == 0 && trailVerts == 0) return;
-
-        if (visibleBillboards > 0) {
-            FloatBuffer staging = PyroGpuCache.acquireInstanceStaging(visibleBillboards);
+        int jets = JETS.prepare(active, FRUSTUM, camPos);
+        if (visibleParticles == 0 && trailVerts == 0 && jets == 0) return;
+        boolean depthReady = (smokeCount > 0 || flameCount > 0 || jets > 0)
+                && PyroGpuCache.prepareSceneDepth(DEPTH_VIEWPORT);
+        if (!depthReady) {
+            jets = 0;
+            JETS.clear();
+        }
+        if (visibleParticles + jets > 0) {
+            FloatBuffer staging = PyroGpuCache.acquireInstanceStaging(visibleParticles + jets);
+            JETS.pack(staging, camPos, pt);
             packBucket(staging, pool, SMOKE_IDX, smokeCount, pt, anchorOffX, anchorOffY, anchorOffZ);
+            packBucket(staging, pool, CONFETTI_IDX, confettiCount, pt, anchorOffX, anchorOffY, anchorOffZ);
             packBucket(staging, pool, FLAME_IDX, flameCount, pt, anchorOffX, anchorOffY, anchorOffZ);
             packBucket(staging, pool, GLOW_IDX, glowCount, pt, anchorOffX, anchorOffY, anchorOffZ);
-            PyroGpuCache.uploadInstances(staging, visibleBillboards);
+            PyroGpuCache.uploadInstances(staging, visibleParticles + jets);
         }
 
         float timeSec = (float) ((System.nanoTime() - START_NANOS) * 1e-9);
@@ -264,18 +291,31 @@ final class PyroRenderer {
         int prevTex1 = RenderSystem.getShaderTexture(1);
         int prevTex2 = RenderSystem.getShaderTexture(2);
         var prevShader = RenderSystem.getShader();
-        boolean depthReady = (smokeCount > 0 || flameCount > 0) && PyroGpuCache.prepareSceneDepth(DEPTH_VIEWPORT);
 
         RenderSystem.enableDepthTest();
         RenderSystem.depthMask(false);
         RenderSystem.disableCull();
         VertexBuffer.unbind();
         try {
-            int offset = 0;
+            if (jets > 0) {
+                RenderSystem.disableDepthTest();
+                try {
+                    if (JETS.lights() > 0) drawJets(mc, PyroShaders.firelight(), false, 0, JETS.lights());
+                    if (JETS.volumes() > 0) drawJets(mc, PyroShaders.volume(), true, JETS.lights(), JETS.volumes());
+                } finally {
+                    RenderSystem.enableDepthTest();
+                    JETS.clear();
+                }
+            }
+            int offset = jets;
             if (smokeCount > 0) {
                 drawBillboardPass(mc, PyroShaders.smoke(), PyroGpuCache.TEX_VAPOR, true, depthReady, false,
                         1.0f, timeSec, rightX, rightY, rightZ, upX, upY, upZ, offset, smokeCount);
                 offset += smokeCount;
+            }
+            if (confettiCount > 0) {
+                drawConfetti(mc, PyroShaders.confetti(), timeSec, offset, confettiCount);
+                offset += confettiCount;
             }
             if (flameCount > 0) {
                 drawBillboardPass(mc, PyroShaders.flame(), PyroGpuCache.TEX_FLAME, true, depthReady, true,
@@ -315,18 +355,70 @@ final class PyroRenderer {
             float rx = pool.prevX[i] + (pool.px[i] - pool.prevX[i]) * pt + offX;
             float ry = pool.prevY[i] + (pool.py[i] - pool.prevY[i]) * pt + offY;
             float rz = pool.prevZ[i] + (pool.pz[i] - pool.prevZ[i]) * pt + offZ;
-            float sz = pool.size[i] * kind.sampleSize(t);
-            ParticleLayer.sampleColor(kind.colorLut, t, col);
+            boolean settled = pool.settled[i] != 0;
+            float sz = settled ? pool.size[i] : pool.size[i] * kind.sampleSize(t);
+            if (!settled) ParticleLayer.sampleColor(kind.colorLut, t, col);
 
             dst.put(rx).put(ry).put(rz).put(sz);
+            if (kind.pass == ParticleLayer.Pass.CONFETTI) {
+                float pitch = pool.prevRotX[i] + (pool.rotX[i] - pool.prevRotX[i]) * pt;
+                float yaw = pool.prevRotY[i] + (pool.rotY[i] - pool.prevRotY[i]) * pt;
+                float roll = pool.prevRotZ[i] + (pool.rotZ[i] - pool.prevRotZ[i]) * pt;
+                float wave = pool.waveAmp[i];
+                float alpha = pool.a[i];
+                if (settled) {
+                    float fadeTicks = Math.min(30f, pool.maxAge[i] * .25f);
+                    float u = Math.clamp((pool.maxAge[i] - pool.age[i] - pt) / fadeTicks, 0f, 1f);
+                    alpha *= u * u * (3f - 2f * u);
+                } else {
+                    float u = Math.min(1f, (pool.age[i] + pt) * .125f);
+                    wave *= u * u * (3f - 2f * u);
+                    alpha *= col[3];
+                }
+                dst.put(pitch).put(yaw).put(roll).put(pool.aspect[i]);
+                dst.put(pool.r[i]).put(pool.g[i]).put(pool.b[i]).put(alpha);
+                dst.put(t).put(pool.seed[i]).put(wave).put(pool.twist[i]);
+                continue;
+            }
             if (kind.stretched) {
                 dst.put(pool.vx[i]).put(pool.vy[i]).put(pool.vz[i]).put(kind.lengthScale);
             } else {
                 dst.put(pool.cosRot[i]).put(pool.sinRot[i]).put(kind.softDepthFactor).put(0f);
             }
-            dst.put(pool.r[i] * col[0]).put(pool.g[i] * col[1]).put(pool.b[i] * col[2]).put(pool.a[i] * col[3]);
+            float alpha = pool.a[i] * col[3];
+            if (kind == ParticleLayer.SPARK_FLECK) {
+                double phase = (pool.age[i] + pt) * (1.1 + pool.seed[i]) + pool.seed[i] * 31;
+                alpha *= (float) (.82 + .18 * Math.sin(phase));
+            }
+            var owner = pool.smokeOwner[i];
+            if (owner != null) {
+                float trim = kind == ParticleLayer.JET_LIGHT ? .64f : .83f;
+                alpha *= (1 - trim * owner.volumeMix) * Math.min(1, owner.strength);
+            }
+            dst.put(pool.r[i] * col[0]).put(pool.g[i] * col[1]).put(pool.b[i] * col[2]).put(alpha);
             dst.put(t).put(pool.seed[i]).put(kind.shaderParam0).put(kind.shaderParam1);
         }
+    }
+
+    private static void drawJets(Minecraft mc, PyroShaders.Program program, boolean smoke, int offset, int count) {
+        if (smoke) {
+            PyroShaders.enableAlphaBlend();
+            RenderSystem.setShaderTexture(1, PyroGpuCache.volumeNoiseTexture());
+        } else {
+            RenderSystem.enableBlend();
+            RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.ONE_MINUS_DST_COLOR,
+                    GlStateManager.DestFactor.ONE, GlStateManager.SourceFactor.ZERO, GlStateManager.DestFactor.ONE);
+        }
+        RenderSystem.setShaderTexture(0, PyroGpuCache.depthTexture());
+        program.depthViewport.set(DEPTH_VIEWPORT[0], DEPTH_VIEWPORT[1], DEPTH_VIEWPORT[2], DEPTH_VIEWPORT[3]);
+        drawInstances(mc, program, offset, count, PyroGpuCache.billboardVao(), 4);
+    }
+
+    private static void drawConfetti(Minecraft mc, PyroShaders.Program program, float timeSec, int offset, int count) {
+        PyroShaders.enableAlphaBlend();
+        program.timeSec.set(timeSec);
+        program.ambientLight.set(1f - .32f * Math.clamp(mc.level.getSkyDarken() / 11f, 0f, 1f));
+        drawInstances(mc, program, offset, count, PyroGpuCache.ribbonVao(), PyroGpuCache.RIBBON_VERTS);
     }
 
     private static void drawBillboardPass(Minecraft mc, PyroShaders.Program prog,
@@ -341,7 +433,6 @@ final class PyroRenderer {
         } else {
             PyroShaders.enableAlphaBlend();
         }
-        var shader = prog.shader;
         RenderSystem.setShaderTexture(0, PyroGpuCache.textureId(mainTex));
         if (useNoise) {
             RenderSystem.setShaderTexture(1, PyroGpuCache.noiseTexture());
@@ -362,32 +453,34 @@ final class PyroRenderer {
                 prog.depthViewport.set(0f, 0f, 0f, 0f);
             }
         }
-        RenderSystem.setShader(() -> shader);
+        drawInstances(mc, prog, baseInstance, count, PyroGpuCache.billboardVao(), 4);
+    }
+
+    private static void drawInstances(Minecraft mc, PyroShaders.Program program, int baseInstance, int count,
+                                      int vao, int vertices) {
+        var shader = program.shader;
+        RenderSystem.setShader(program);
         shader.setDefaultUniforms(VertexFormat.Mode.TRIANGLE_STRIP, VIEW_MATRIX, PROJ_MATRIX, mc.getWindow());
         shader.apply();
         try {
-            GlStateManager._glBindVertexArray(PyroGpuCache.billboardVao());
+            GlStateManager._glBindVertexArray(vao);
             long baseBytes = (long) baseInstance * PyroGpuCache.INSTANCE_STRIDE;
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, getBoundInstanceVbo());
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, PyroGpuCache.instanceVboId());
             GL20.glVertexAttribPointer(1, 4, GL11.GL_FLOAT, false, PyroGpuCache.INSTANCE_STRIDE, baseBytes);
             GL20.glVertexAttribPointer(2, 4, GL11.GL_FLOAT, false, PyroGpuCache.INSTANCE_STRIDE, baseBytes + 16L);
             GL20.glVertexAttribPointer(3, 4, GL11.GL_FLOAT, false, PyroGpuCache.INSTANCE_STRIDE, baseBytes + 32L);
             GL20.glVertexAttribPointer(4, 4, GL11.GL_FLOAT, false, PyroGpuCache.INSTANCE_STRIDE, baseBytes + 48L);
-            GL31.glDrawArraysInstanced(GL11.GL_TRIANGLE_STRIP, 0, 4, count);
+            GL31.glDrawArraysInstanced(GL11.GL_TRIANGLE_STRIP, 0, vertices, count);
         } finally {
             shader.clear();
         }
-    }
-
-    private static int getBoundInstanceVbo() {
-        return PyroGpuCache.instanceVboId();
     }
 
     private static void drawTrailsPass(Minecraft mc, PyroShaders.Program prog, int vertexCount) {
         PyroShaders.enableAdditiveBlend();
         var shader = prog.shader;
         RenderSystem.setShaderTexture(0, PyroGpuCache.textureId(PyroGpuCache.TEX_AFTERGLOW));
-        RenderSystem.setShader(() -> shader);
+        RenderSystem.setShader(prog);
         shader.setDefaultUniforms(VertexFormat.Mode.TRIANGLE_STRIP, VIEW_MATRIX, PROJ_MATRIX, mc.getWindow());
         shader.apply();
         try {
@@ -538,31 +631,31 @@ final class PyroRenderer {
         return totalVerts;
     }
 
-    private static void sortSmokeBackToFront(int count, int[] order) {
+    private static void sortBackToFront(int[] indices, float[] distances, int count, int[] order) {
         int top = 0;
         int lo = 0;
         int hi = count - 1;
         while (true) {
             while (hi - lo > 16) {
                 int mid = (lo + hi) >>> 1;
-                if (comesBefore(SMOKE_DIST[mid], order[SMOKE_IDX[mid]], SMOKE_DIST[lo], order[SMOKE_IDX[lo]])) {
-                    swapSmoke(lo, mid);
+                if (comesBefore(distances[mid], order[indices[mid]], distances[lo], order[indices[lo]])) {
+                    swap(indices, distances, lo, mid);
                 }
-                if (comesBefore(SMOKE_DIST[hi], order[SMOKE_IDX[hi]], SMOKE_DIST[lo], order[SMOKE_IDX[lo]])) {
-                    swapSmoke(lo, hi);
+                if (comesBefore(distances[hi], order[indices[hi]], distances[lo], order[indices[lo]])) {
+                    swap(indices, distances, lo, hi);
                 }
-                if (comesBefore(SMOKE_DIST[hi], order[SMOKE_IDX[hi]], SMOKE_DIST[mid], order[SMOKE_IDX[mid]])) {
-                    swapSmoke(mid, hi);
+                if (comesBefore(distances[hi], order[indices[hi]], distances[mid], order[indices[mid]])) {
+                    swap(indices, distances, mid, hi);
                 }
-                float pDist = SMOKE_DIST[mid];
-                int pOrd = order[SMOKE_IDX[mid]];
+                float pDist = distances[mid];
+                int pOrd = order[indices[mid]];
                 int i = lo;
                 int j = hi;
                 while (i <= j) {
-                    while (comesBefore(SMOKE_DIST[i], order[SMOKE_IDX[i]], pDist, pOrd)) i++;
-                    while (comesBefore(pDist, pOrd, SMOKE_DIST[j], order[SMOKE_IDX[j]])) j--;
+                    while (comesBefore(distances[i], order[indices[i]], pDist, pOrd)) i++;
+                    while (comesBefore(pDist, pOrd, distances[j], order[indices[j]])) j--;
                     if (i <= j) {
-                        swapSmoke(i, j);
+                        swap(indices, distances, i, j);
                         i++;
                         j--;
                     }
@@ -582,17 +675,17 @@ final class PyroRenderer {
                 }
             }
             for (int i = lo + 1; i <= hi; i++) {
-                int idx = SMOKE_IDX[i];
-                float dist = SMOKE_DIST[i];
+                int idx = indices[i];
+                float dist = distances[i];
                 int ord = order[idx];
                 int j = i - 1;
-                while (j >= lo && comesBefore(dist, ord, SMOKE_DIST[j], order[SMOKE_IDX[j]])) {
-                    SMOKE_IDX[j + 1] = SMOKE_IDX[j];
-                    SMOKE_DIST[j + 1] = SMOKE_DIST[j];
+                while (j >= lo && comesBefore(dist, ord, distances[j], order[indices[j]])) {
+                    indices[j + 1] = indices[j];
+                    distances[j + 1] = distances[j];
                     j--;
                 }
-                SMOKE_IDX[j + 1] = idx;
-                SMOKE_DIST[j + 1] = dist;
+                indices[j + 1] = idx;
+                distances[j + 1] = dist;
             }
             if (top == 0) break;
             hi = SORT_STACK[--top];
@@ -604,13 +697,13 @@ final class PyroRenderer {
         return distA != distB ? distA > distB : ordA < ordB;
     }
 
-    private static void swapSmoke(int a, int b) {
-        int ti = SMOKE_IDX[a];
-        SMOKE_IDX[a] = SMOKE_IDX[b];
-        SMOKE_IDX[b] = ti;
-        float td = SMOKE_DIST[a];
-        SMOKE_DIST[a] = SMOKE_DIST[b];
-        SMOKE_DIST[b] = td;
+    private static void swap(int[] indices, float[] distances, int a, int b) {
+        int ti = indices[a];
+        indices[a] = indices[b];
+        indices[b] = ti;
+        float td = distances[a];
+        distances[a] = distances[b];
+        distances[b] = td;
     }
 
     private static float distSq(float x0, float y0, float z0, float x1, float y1, float z1) {

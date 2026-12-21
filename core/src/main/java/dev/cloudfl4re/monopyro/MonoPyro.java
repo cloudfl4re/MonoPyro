@@ -1,5 +1,6 @@
 package dev.cloudfl4re.monopyro;
 
+import dev.cloudfl4re.monopyro.audio.StageSounds;
 import dev.cloudfl4re.monopyro.block.StageBlocks;
 import dev.cloudfl4re.monopyro.command.StageCommands;
 import dev.cloudfl4re.monopyro.net.Network;
@@ -15,6 +16,7 @@ public final class MonoPyro {
 
     public MonoPyro(IEventBus bus) {
         StageBlocks.register(bus);
+        StageSounds.register(bus);
         bus.addListener(Network::register);
         NeoForge.EVENT_BUS.addListener(StageCommands::register);
         NeoForge.EVENT_BUS.addListener(Stages::afterTick);

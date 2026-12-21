@@ -2,6 +2,7 @@ package dev.cloudfl4re.monopyro.console;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.cloudfl4re.monopyro.block.DeviceBlock;
+import dev.cloudfl4re.monopyro.block.StageBlocks;
 import dev.cloudfl4re.monopyro.net.ClientChannels;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -48,6 +49,7 @@ final class ConsoleEvents {
         var mc = Minecraft.getInstance();
         if (!event.getLevel().isClientSide() || event.getEntity() != mc.player || event.getHand() != InteractionHand.MAIN_HAND
                 || event.getEntity().isShiftKeyDown() || !session.allowed()) return;
+        if (event.getEntity().isHolding(StageBlocks.PYRO_BINDER.get())) return;
         if (event.getLevel().getBlockState(event.getPos()).getBlock() instanceof DeviceBlock) {
             event.setCanceled(true);
             event.setCancellationResult(InteractionResult.SUCCESS);

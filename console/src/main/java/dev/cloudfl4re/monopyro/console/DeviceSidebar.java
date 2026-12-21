@@ -5,7 +5,9 @@ import arc.scene.event.Touchable;
 import arc.util.Align;
 import com.github.squi2rel.arc.backend.minecraft.ArcRuntime;
 import dev.cloudfl4re.monopyro.api.DeviceInfo;
+import dev.cloudfl4re.monopyro.api.DeviceKind;
 import dev.cloudfl4re.monopyro.api.Parameter;
+import dev.cloudfl4re.monopyro.api.Settings;
 import dev.cloudfl4re.monopyro.api.Tags;
 import java.util.HashMap;
 import java.util.List;
@@ -42,6 +44,13 @@ final class DeviceSidebar {
         Set<UUID> selected = state.selected();
 
         surface(parent, 16, 36, 296, 640, PANEL_BOX);
+        if (!state.hasBoundStage()) {
+            scroll = null;
+            ui.text(parent, t("desk_unbound"), 28, 372, 272, 26, .94f, SECONDARY, Align.center);
+            ui.button(parent, t("stage_go"), 64, 316, 200, 36, () -> panel.page(4),
+                    NEVER, () -> !panel.busy, true, false);
+            return;
+        }
         boolean all = !rows.isEmpty() && rows.stream().limit(Tags.MAX_SELECTION).allMatch(d -> selected.contains(d.id()));
         ui.button(parent, t(all ? "unselect_all" : "select_all_kind"), 28, 632, 136, 32, () -> {
             if (all) panel.changeSelection(state::clear);
@@ -53,9 +62,10 @@ final class DeviceSidebar {
         ui.button(parent, t("clear_short"), 170, 632, 58, 32,
                 () -> panel.changeSelection(state::clear),
                 NEVER, () -> !panel.busy && (!selected.isEmpty() || !state.groupNames.isEmpty()), false, false);
-        String countText = rows.size() == directory.devices.size()
+        int total = directory.devicesInStage(state.stageId).size();
+        String countText = rows.size() == total
                 ? t("unit_count", rows.size())
-                : rows.size() + "/" + directory.devices.size();
+                : rows.size() + "/" + total;
         ui.text(parent, countText, 232, 636, 68, 24, .80f, SECONDARY, Align.right);
 
         long hidden = selected.size() - rows.stream().filter(d -> selected.contains(d.id())).count();
@@ -69,7 +79,7 @@ final class DeviceSidebar {
 
         scroll = ui.scroll(parent, 24, 44, 280, viewHeight, rows.size() * ROW_HEIGHT + 12);
         if (rows.isEmpty()) {
-            boolean unloaded = directory.devices.isEmpty();
+            boolean unloaded = total == 0;
             ui.text(scroll.content(), t(unloaded ? "no_devices" : "no_results"),
                     8, scroll.height() - 60, 256, 24, .82f, SECONDARY, Align.center);
             if (unloaded) {
@@ -103,6 +113,8 @@ final class DeviceSidebar {
     }
 
     void resetScroll() {
+        scroll = null;
+        pendingScroll = null;
         savedScroll = 0f;
     }
 
@@ -129,7 +141,9 @@ final class DeviceSidebar {
         for (var entry : mounted.values()) {
             if (entry.nameBtn.isOver()) {
                 var d = entry.device;
-                return Directory.displayName(d) + " · " + Lang.device(d.kind()) + " · " + d.pos().toShortString();
+                String name = panel.session.directory.stages.get(d.stageId());
+                String stage = name == null ? t("stage_unbound") : t("stage_bound", name);
+                return String.join(" · ", stage, Directory.displayName(d), Lang.device(d.kind()), d.pos().toShortString());
             }
         }
         return "";
@@ -178,11 +192,13 @@ final class DeviceSidebar {
         }, () -> state.selected().contains(id), () -> !panel.busy, false, true);
 
         int dotRgb = device.settings().color();
-        if (dotRgb < 0) {
+        if (dotRgb < 0 || device.kind() == DeviceKind.TRIPLE_FLAME) {
             dotRgb = switch (device.kind()) {
-                case FLAME -> 0xff881e;
+                case FLAME -> Settings.FLAME_COLOR;
+                case TRIPLE_FLAME, SPARK -> ShowColumns.accent(device.kind());
                 case FIREWORK -> 0xffd170;
                 case SMOKE -> 0xe6eef8;
+                case CONFETTI -> 0xff6fa8;
             };
         }
         surface(parent, 32, 12, 12, 12, ConsoleDrawables.box(dotRgb, BORDER, 1, 4));

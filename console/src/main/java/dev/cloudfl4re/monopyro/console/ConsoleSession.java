@@ -3,9 +3,13 @@ package dev.cloudfl4re.monopyro.console;
 import com.github.squi2rel.arc.backend.minecraft.ArcRuntime;
 import dev.cloudfl4re.monopyro.api.DeskPose;
 import dev.cloudfl4re.monopyro.api.DeskView;
+import dev.cloudfl4re.monopyro.api.DeviceKind;
+import dev.cloudfl4re.monopyro.api.ShowState;
 import dev.cloudfl4re.monopyro.api.StageAccess;
 import dev.cloudfl4re.monopyro.api.Tags;
 import dev.cloudfl4re.monopyro.net.ConsolePacket;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -23,6 +27,7 @@ final class ConsoleSession {
     final Directory directory = new Directory();
     final Map<Integer, CompoundTag> layouts = new TreeMap<>();
     final Map<Integer, DeskPanel> panels = new TreeMap<>();
+    private final Map<String, EnumMap<DeviceKind, ShowState>> stageShows = new HashMap<>();
     private Directory incoming;
     private ResourceLocation dimension;
     private boolean requested, ready, toggleAfterReady;
@@ -30,6 +35,11 @@ final class ConsoleSession {
     private DeskView screenMemory = DeskView.empty();
     private boolean closeRequested;
     int rememberedSlot;
+
+    ShowState show(String stageId, DeviceKind kind) {
+        var channels = stageShows.get(stageId);
+        return channels == null ? ShowState.IDLE : channels.getOrDefault(kind, ShowState.IDLE);
+    }
 
     boolean allowed() {
         var mc = Minecraft.getInstance();
@@ -65,11 +75,18 @@ final class ConsoleSession {
         if (closeRequested) closeScreen();
         if (!ready) return;
         if (pending != null || toggleAfterReady) {
-            showScreen(screenMemory);
+            if (!panels.containsKey(0)) showScreen(screenMemory);
             if (pending != null) {
-                var pos = pending;
-                directory.devices.values().stream().filter(item -> item.pos().equals(pos))
-                        .findFirst().ifPresent(item -> panels.get(0).select(item.id()));
+                var panel = panels.get(0);
+                var device = directory.devices.values().stream().filter(item -> item.pos().equals(pending))
+                        .findFirst().orElse(null);
+                if (device == null || !directory.stages.containsKey(device.stageId())) {
+                    panel.page(4);
+                    panel.note(t("device_unbound"), true);
+                } else {
+                    panel.bindStage(device.stageId());
+                    panel.select(device.id());
+                }
             }
             pending = null;
             toggleAfterReady = false;
@@ -97,7 +114,7 @@ final class ConsoleSession {
         var open = panels.remove(0);
         if (open != null) {
             open.flushAutoSave();
-            screenMemory = open.selection.snapshot();
+            screenMemory = open.outgoingView();
             open.close();
         }
         closeRequested = false;
@@ -152,20 +169,13 @@ final class ConsoleSession {
     private void completeDirectory() {
         boolean inventory = !directory.devices.equals(incoming.devices);
         boolean groups = !directory.groups.equals(incoming.groups);
-        boolean counts = !directory.devices.keySet().equals(incoming.devices.keySet());
-        if (inventory) {
-            directory.devices.clear();
-            directory.devices.putAll(incoming.devices);
-            directory.finish();
-        }
-        if (groups) {
-            directory.groups.clear();
-            directory.groups.putAll(incoming.groups);
+        boolean stages = !directory.stageList.equals(incoming.stageList);
+        if (inventory || groups || stages) {
+            directory.replace(incoming);
+            stageShows.keySet().retainAll(directory.stages.keySet());
+            for (var panel : panels.values()) panel.directoryChanged(inventory, groups, stages);
         }
         incoming = null;
-        if (inventory || groups) {
-            for (var panel : panels.values()) panel.directoryChanged(inventory, counts || groups);
-        }
     }
 
     void receive(ConsolePacket packet) {
@@ -183,6 +193,14 @@ final class ConsoleSession {
             }
             case "devices" -> incoming.page(data);
             case "complete" -> completeDirectory();
+            case "show_state" -> {
+                String stageId = data.getString("stageId");
+                stageShows.computeIfAbsent(stageId, id -> new EnumMap<>(DeviceKind.class))
+                        .put(DeviceKind.valueOf(data.getString("kind")), ShowState.read(data));
+                for (var desk : panels.values()) {
+                    if (desk.selection.stageId.equals(stageId)) desk.showChanged();
+                }
+            }
             case "desk" -> apply(data);
             case "deleted" -> {
                 layouts.remove(slot);
@@ -200,7 +218,7 @@ final class ConsoleSession {
                 showScreen(DeskView.read(data.getCompound("view")));
             }
             case "result" -> {
-                if (panel != null) panel.success(data.getString("op"), data.getInt("count"));
+                if (panel != null) panel.success(data);
             }
             case "error" -> {
                 var recipient = panel == null ? panels.get(0) : panel;
@@ -213,9 +231,8 @@ final class ConsoleSession {
         for (var panel : panels.values()) panel.close();
         panels.clear();
         layouts.clear();
-        directory.devices.clear();
-        directory.groups.clear();
-        directory.sorted.clear();
+        stageShows.clear();
+        directory.replace(new Directory());
         incoming = null;
         requested = ready = toggleAfterReady = closeRequested = false;
         dimension = null;

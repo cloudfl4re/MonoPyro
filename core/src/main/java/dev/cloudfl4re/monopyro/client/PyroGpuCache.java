@@ -22,6 +22,8 @@ import org.lwjgl.system.MemoryUtil;
 final class PyroGpuCache {
     static final int INSTANCE_FLOATS = 16;
     static final int INSTANCE_STRIDE = INSTANCE_FLOATS * Float.BYTES;
+    static final int RIBBON_SEGMENTS = 8;
+    static final int RIBBON_VERTS = (RIBBON_SEGMENTS + 1) * 2;
     static final int TRAIL_FLOATS = 9;
     static final int TRAIL_STRIDE = TRAIL_FLOATS * Float.BYTES;
 
@@ -37,6 +39,8 @@ final class PyroGpuCache {
 
     private static int billboardVao = -1;
     private static int quadVbo = -1;
+    private static int ribbonVao = -1;
+    private static int ribbonVbo = -1;
     private static int instanceVbo = -1;
     private static int instanceGpuBytes;
     private static FloatBuffer instanceStaging;
@@ -49,6 +53,7 @@ final class PyroGpuCache {
     private static int trailVertCapacity;
 
     private static int noiseTex = -1;
+    private static int volumeNoiseTex = -1;
     private static boolean texturesWarmed;
 
     private static int depthCopyTex = -1;
@@ -69,6 +74,7 @@ final class PyroGpuCache {
             return;
         }
         ensureBillboardVao();
+        ensureRibbonVao();
         ensureTrailVao();
         ensureNoiseTexture();
         acquireInstanceStaging(INITIAL_INSTANCES);
@@ -92,6 +98,11 @@ final class PyroGpuCache {
         return noiseTex;
     }
 
+    static int volumeNoiseTexture() {
+        ensureNoiseTexture();
+        return volumeNoiseTex;
+    }
+
     static int depthTexture() {
         return depthCopyTex;
     }
@@ -99,6 +110,11 @@ final class PyroGpuCache {
     static int billboardVao() {
         ensureBillboardVao();
         return billboardVao;
+    }
+
+    static int ribbonVao() {
+        ensureRibbonVao();
+        return ribbonVao;
     }
 
     static int instanceVboId() {
@@ -307,32 +323,45 @@ final class PyroGpuCache {
         billboardVao = GL30.glGenVertexArrays();
         quadVbo = GL15.glGenBuffers();
         instanceVbo = GL15.glGenBuffers();
+        GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, instanceVbo);
+        instanceGpuBytes = INITIAL_INSTANCES * INSTANCE_STRIDE;
+        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, instanceGpuBytes, GL15.GL_STREAM_DRAW);
+        initStrip(billboardVao, quadVbo, 1);
+    }
 
-        FloatBuffer quad = MemoryUtil.memAllocFloat(8);
+    private static void ensureRibbonVao() {
+        if (ribbonVao != -1) return;
+        ensureBillboardVao();
+        VertexBuffer.unbind();
+        ribbonVao = GL30.glGenVertexArrays();
+        ribbonVbo = GL15.glGenBuffers();
+        initStrip(ribbonVao, ribbonVbo, RIBBON_SEGMENTS);
+    }
+
+    private static void initStrip(int vao, int vbo, int segments) {
+        FloatBuffer strip = MemoryUtil.memAllocFloat((segments + 1) * 4);
         try {
-            quad.put(-1f).put(-1f);
-            quad.put(1f).put(-1f);
-            quad.put(-1f).put(1f);
-            quad.put(1f).put(1f);
-            quad.flip();
+            for (int row = 0; row <= segments; row++) {
+                float y = 2f * row / segments - 1f;
+                strip.put(-1f).put(y).put(1f).put(y);
+            }
+            strip.flip();
 
-            GlStateManager._glBindVertexArray(billboardVao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, quadVbo);
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, quad, GL15.GL_STATIC_DRAW);
+            GlStateManager._glBindVertexArray(vao);
+            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
+            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, strip, GL15.GL_STATIC_DRAW);
             GL20.glEnableVertexAttribArray(0);
             GL20.glVertexAttribPointer(0, 2, GL11.GL_FLOAT, false, 8, 0L);
             GL33.glVertexAttribDivisor(0, 0);
 
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, instanceVbo);
-            instanceGpuBytes = INITIAL_INSTANCES * INSTANCE_STRIDE;
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, instanceGpuBytes, GL15.GL_STREAM_DRAW);
             for (int attr = 1; attr <= 4; attr++) {
                 GL20.glEnableVertexAttribArray(attr);
                 GL20.glVertexAttribPointer(attr, 4, GL11.GL_FLOAT, false, INSTANCE_STRIDE, (long) (attr - 1) * 16L);
                 GL33.glVertexAttribDivisor(attr, 1);
             }
         } finally {
-            MemoryUtil.memFree(quad);
+            MemoryUtil.memFree(strip);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GlStateManager._glBindVertexArray(0);
         }
@@ -378,24 +407,55 @@ final class PyroGpuCache {
             }
             pixels.flip();
 
-            noiseTex = TextureUtil.generateTextureId();
-            int prevActive = GlStateManager._getActiveTexture();
-            GlStateManager._activeTexture(GL13.GL_TEXTURE1);
-            int prevBound = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            GlStateManager._bindTexture(noiseTex);
+            noiseTex = uploadNoise(pixels);
+            pixels.clear();
+            for (int y = 0; y < NOISE_SIZE; y++) {
+                for (int x = 0; x < NOISE_SIZE; x++) {
+                    for (int slice = 0; slice < 2; slice++) {
+                        int u = (x + 37 * slice) % NOISE_SIZE;
+                        int v = (y + 17 * slice) % NOISE_SIZE;
+                        pixels.put((byte) (hash01(u, v, 227) * 255));
+                        pixels.put((byte) (hash01(u, v, 401) * 255));
+                    }
+                }
+            }
+            volumeNoiseTex = uploadNoise(pixels.flip());
+        } finally {
+            MemoryUtil.memFree(pixels);
+        }
+    }
+
+    private static int uploadNoise(ByteBuffer pixels) {
+        int texture = TextureUtil.generateTextureId();
+        int prevActive = GlStateManager._getActiveTexture();
+        GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+        int prevBound = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int rowLength = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
+        int skipRows = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_ROWS);
+        int skipPixels = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_PIXELS);
+        int alignment = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
+        try {
+            GlStateManager._bindTexture(texture);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_REPEAT);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_REPEAT);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_BASE_LEVEL, 0);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL, 0);
+            GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
+            GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
+            GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
             GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
             GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, NOISE_SIZE, NOISE_SIZE, 0,
                     GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
+            return texture;
+        } finally {
+            GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, rowLength);
+            GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, skipRows);
+            GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, skipPixels);
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, alignment);
             GlStateManager._bindTexture(prevBound);
             GlStateManager._activeTexture(prevActive);
-        } finally {
-            MemoryUtil.memFree(pixels);
         }
     }
 
@@ -450,6 +510,14 @@ final class PyroGpuCache {
             GL15.glDeleteBuffers(quadVbo);
             quadVbo = -1;
         }
+        if (ribbonVao != -1) {
+            GL30.glDeleteVertexArrays(ribbonVao);
+            ribbonVao = -1;
+        }
+        if (ribbonVbo != -1) {
+            GL15.glDeleteBuffers(ribbonVbo);
+            ribbonVbo = -1;
+        }
         if (instanceVbo != -1) {
             GL15.glDeleteBuffers(instanceVbo);
             instanceVbo = -1;
@@ -477,6 +545,10 @@ final class PyroGpuCache {
         if (noiseTex != -1) {
             TextureUtil.releaseTextureId(noiseTex);
             noiseTex = -1;
+        }
+        if (volumeNoiseTex != -1) {
+            TextureUtil.releaseTextureId(volumeNoiseTex);
+            volumeNoiseTex = -1;
         }
         releaseDepthCopy();
         depthCopyFailed = false;

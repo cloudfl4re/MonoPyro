@@ -7,6 +7,7 @@ import arc.scene.ui.TextField;
 import arc.util.Align;
 import dev.cloudfl4re.monopyro.api.BurstShape;
 import dev.cloudfl4re.monopyro.api.DeviceKind;
+import dev.cloudfl4re.monopyro.api.DeviceMount;
 import dev.cloudfl4re.monopyro.api.Parameter;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -16,13 +17,20 @@ import static dev.cloudfl4re.monopyro.console.ConsoleWidgets.*;
 import static dev.cloudfl4re.monopyro.console.Lang.t;
 
 final class Inspector {
+    private record Pose(DeviceMount mount, int tilt) {}
+    private static final List<Pose> POSES = List.of(new Pose(DeviceMount.FLOOR, 0), new Pose(DeviceMount.FLOOR, 45),
+            new Pose(DeviceMount.WALL, 90), new Pose(DeviceMount.CEILING, 135), new Pose(DeviceMount.CEILING, 180));
+    private static final List<Parameter> SLIDERS = List.of(Parameter.LENGTH, Parameter.YAW, Parameter.TILT,
+            Parameter.DURATION, Parameter.DIAMETER, Parameter.WIDTH, Parameter.DISSIPATION, Parameter.SPREAD,
+            Parameter.FALL, Parameter.LINGER, Parameter.DENSITY, Parameter.LIGHT);
+
     private final DeskPanel panel;
     private final List<DraftInput> inputs = new ArrayList<>();
     private final EnumSet<DeviceKind> kinds = EnumSet.noneOf(DeviceKind.class);
     private DeviceKind kind;
+    private int controlsWidth;
     private Label estimateLabel;
     private ColorEditor colorEditor;
-    private ConsoleDrawables.ActionButton previewBtn, fireBtn;
 
     Inspector(DeskPanel panel) {
         this.panel = panel;
@@ -33,7 +41,6 @@ final class Inspector {
         kinds.clear();
         estimateLabel = null;
         colorEditor = null;
-        previewBtn = fireBtn = null;
     }
 
     void build(ConsoleWidgets ui, Group body) {
@@ -42,6 +49,10 @@ final class Inspector {
         var devices = state.targets();
         surface(body, 324, 36, 980, 640, PANEL_BOX);
 
+        if (!state.hasBoundStage()) {
+            ui.text(body, t("stage_inspector"), 360, 342, 908, 28, 1.0f, SECONDARY, Align.center);
+            return;
+        }
         if (devices.isEmpty()) {
             ui.text(body, t("pick_left"), 360, 360, 908, 28, 1.0f, SECONDARY, Align.center);
             ui.text(body, t("select_help"), 360, 326, 908, 24, .84f, MUTED, Align.center);
@@ -51,7 +62,8 @@ final class Inspector {
         kind = devices.getFirst().kind();
         for (var device : devices) kinds.add(device.kind());
         boolean mixed = kinds.size() > 1;
-        boolean smoke = !mixed && kind == DeviceKind.SMOKE;
+        boolean canColor = kinds.stream().allMatch(Parameter.COLOR::applies);
+        controlsWidth = canColor ? 440 : 924;
 
         String original = devices.size() == 1 ? devices.getFirst().name() : "";
         TextField renameField = ui.field(body, original, t("rename_hint"),
@@ -62,54 +74,52 @@ final class Inspector {
 
         String badge = (mixed ? t("mixed") : Lang.device(kind)) + " · " + t("unit_count", devices.size());
         ui.text(body, badge, 598, 636, 436, 24, .84f, SECONDARY, Align.left);
+        String mount = state.varies(Parameter.MOUNT) ? t("varies") : t("mount." + state.value(Parameter.MOUNT, kind));
+        ui.text(body, t("param.mount", mount), 1040, 636, 236, 24, .84f, SECONDARY, Align.right);
 
-        previewBtn = ui.button(body, t("preview"), 1048, 632, 104, 32,
-                () -> panel.send("preview"),
-                NEVER, () -> !panel.busy && !hasInvalid(), false, false);
-        fireBtn = ui.button(body, t("fire"), 1160, 632, 132, 32,
-                () -> panel.send("fire"),
-                NEVER, () -> !panel.busy, true, false);
+        surface(body, 336, 48, controlsWidth + 32, 572, CARD_BOX);
+        ui.text(body, t("inspector"), 352, 588, 88, 22, .94f, INK, Align.left);
+        estimateLabel = ui.text(body, "", 444, 588, controlsWidth - 92, 22, .78f, SECONDARY, Align.right);
 
-        surface(body, 336, 48, 472, 572, CARD_BOX);
-        ui.text(body, t("inspector"), 352, 588, 120, 22, .94f, INK, Align.left);
-        estimateLabel = ui.text(body, "", 476, 588, 316, 22, .80f, SECONDARY, Align.right);
-
-        int stepY = smoke ? 72 : 80;
-        int firstY = 516;
-        number(ui, body, Parameter.LENGTH, firstY);
-        number(ui, body, Parameter.YAW, firstY - stepY);
-        number(ui, body, Parameter.TILT, firstY - stepY * 2);
-        boolean jets = kinds.stream().allMatch(Parameter.DURATION::applies);
-        if (jets) number(ui, body, Parameter.DURATION, firstY - stepY * 3);
-        if (smoke) {
-            number(ui, body, Parameter.WIDTH, firstY - stepY * 4);
-            number(ui, body, Parameter.DISSIPATION, firstY - stepY * 5);
+        presets(ui, body);
+        var rows = SLIDERS.stream().filter(key -> kinds.stream().allMatch(key::applies)).toList();
+        int stepY = switch (rows.size()) {
+            case 8 -> 56;
+            case 7 -> 62;
+            case 6 -> 68;
+            default -> 76;
+        };
+        int rowY = 464;
+        for (var key : rows) {
+            number(ui, body, key, rowY);
+            rowY -= stepY;
         }
         estimate();
 
         if (!mixed && kind == DeviceKind.FIREWORK) {
-            number(ui, body, Parameter.DIAMETER, firstY - stepY * 3);
-            ui.text(body, t("shape_label"), 352, 232, 180, 20, .82f, SECONDARY, Align.left);
+            ui.text(body, t("shape_label"), 352, rowY + 34, 180, 20, .82f, SECONDARY, Align.left);
             String current = state.varies(Parameter.SHAPE) ? "" : state.value(Parameter.SHAPE, kind);
             var shapes = BurstShape.values();
             int gap = 6;
             int w = (440 - (shapes.length - 1) * gap) / shapes.length;
             for (int i = 0; i < shapes.length; i++) {
                 var shape = shapes[i];
-                ui.button(body, t("shape." + shape.id()), 352 + i * (w + gap), 194, w, 30,
+                ui.button(body, t("shape." + shape.id()), 352 + i * (w + gap), rowY, w, 30,
                         () -> panel.change(() -> state.patch.putString("shape", shape.id()), Dashboard.Section.INSPECTOR),
                         () -> shape.id().equals(current), () -> !panel.busy, false, false);
             }
         } else if (mixed) {
-            int tipY = jets ? 228 : 292;
-            if (!jets) ui.text(body, t("mixed_tip"), 352, tipY, 440, 22, .80f, MUTED, Align.left);
-            ui.text(body, t("shared"), 352, tipY - 26, 440, 22, .80f, MUTED, Align.left);
-        } else if (!smoke) {
-            ui.text(body, t("flame_tip"), 352, 220, 440, 22, .80f, MUTED, Align.left);
+            int tipY = rowY + 20;
+            ui.text(body, t("mixed_tip"), 352, tipY, controlsWidth, 22, .80f, MUTED, Align.left);
+            ui.text(body, t("shared"), 352, tipY - 26, controlsWidth, 22, .80f, MUTED, Align.left);
+        } else if (kind == DeviceKind.FLAME || kind == DeviceKind.TRIPLE_FLAME) {
+            ui.text(body, t("flame_tip"), 352, 76, controlsWidth, 22, .80f, MUTED, Align.left);
         }
 
-        colorEditor = new ColorEditor(panel, ui, body, kind, smoke);
-        inputs.add(colorEditor.build());
+        if (canColor) {
+            colorEditor = new ColorEditor(panel, ui, body, kind, mixed);
+            inputs.add(colorEditor.build());
+        }
     }
 
     boolean hasTargets() {
@@ -123,22 +133,38 @@ final class Inspector {
     }
 
     void syncActions(boolean pendingSave, boolean invalid) {
-        if (previewBtn == null) return;
-        boolean enabled = !panel.busy;
-        previewBtn.setDisabled(!enabled || invalid);
-        fireBtn.setDisabled(!enabled);
         if (colorEditor != null) colorEditor.updateSummary(pendingSave, invalid);
-    }
-
-    private boolean hasInvalid() {
-        for (int i = 0; i < inputs.size(); i++) {
-            if (inputs.get(i).invalid()) return true;
-        }
-        return false;
     }
 
     private void rename(String name) {
         if (!panel.selection.selected().isEmpty()) panel.send("rename", name);
+    }
+
+    private void presets(ConsoleWidgets ui, Group body) {
+        var state = panel.selection;
+        float poseStep = (controlsWidth + 4f) / POSES.size();
+        for (int i = 0; i < POSES.size(); i++) {
+            Pose pose = POSES.get(i);
+            String mount = pose.mount().getSerializedName();
+            String tilt = Integer.toString(pose.tilt());
+            ui.button(body, t("pose." + tilt), 352 + i * poseStep, 556, poseStep - 4, 24,
+                    () -> panel.change(() -> {
+                        state.patch.putString(Parameter.MOUNT.key(), mount);
+                        state.patch.putString(Parameter.TILT.key(), tilt);
+                    }, Dashboard.Section.INSPECTOR),
+                    () -> !state.varies(Parameter.MOUNT) && !state.varies(Parameter.TILT)
+                            && mount.equals(state.value(Parameter.MOUNT, kind)) && tilt.equals(state.value(Parameter.TILT, kind)),
+                    () -> !panel.busy, false, false).getLabel().setFontScale(.76f);
+        }
+        float yawStep = (controlsWidth + 4f) / 4;
+        for (int i = 0; i < 4; i++) {
+            int yaw = i * 90;
+            ui.button(body, t("heading", t("dir." + i * 2), yaw), 352 + i * yawStep, 528, yawStep - 4, 24,
+                    () -> panel.change(() -> state.patch.putString(Parameter.YAW.key(), Integer.toString(yaw)),
+                            Dashboard.Section.INSPECTOR),
+                    () -> !state.varies(Parameter.YAW) && Double.parseDouble(state.value(Parameter.YAW, kind)) % 360 == yaw,
+                    () -> !panel.busy, false, false);
+        }
     }
 
     private void number(ConsoleWidgets ui, Group body, Parameter key, int rowY) {
@@ -149,18 +175,30 @@ final class Inspector {
         double value = Double.parseDouble(raw);
         String low = Parameter.format(min), high = Parameter.format(max);
 
-        ui.text(body, t("param." + key.key()), 352, rowY + 34, 196, 18, .82f, INK, Align.left);
-        Label rangeLabel = ui.text(body, low + " - " + high, 552, rowY + 34, 148, 18, .76f, MUTED, Align.right);
-        Label errorLabel = ui.text(body, t("range", low, high), 552, rowY + 34, 240, 18, .76f, OFF, Align.right);
+        String label = "param." + key.key();
+        if (key == Parameter.DENSITY) {
+            if (kinds.size() > 1) label = "param.density.mixed";
+            else if (kind == DeviceKind.CONFETTI) label = "param.density.confetti";
+            else if (kind == DeviceKind.SPARK) label = "param.density.spark";
+        } else if (key == Parameter.SPREAD) {
+            if (kinds.size() > 1) label = "param.spread.mixed";
+            else if (kind == DeviceKind.TRIPLE_FLAME) label = "param.spread.triple_flame";
+        } else if (key == Parameter.LIGHT && kinds.contains(DeviceKind.SPARK)) {
+            label = kinds.size() > 1 ? "param.light.mixed" : "param.light.spark";
+        }
+        ui.text(body, t(label), 352, rowY + 34, 196, 18, .82f, INK, Align.left);
+        int right = 352 + controlsWidth;
+        Label rangeLabel = ui.text(body, low + " - " + high, right - 240, rowY + 34, 148, 18, .76f, MUTED, Align.right);
+        Label errorLabel = ui.text(body, t("range", low, high), right - 240, rowY + 34, 240, 18, .76f, OFF, Align.right);
         rangeLabel.visible(() -> !errorLabel.visible);
 
         TextField field = ui.field(body, state.varies(key) ? "" : raw, t("varies"),
-                708, rowY + 2, 84, 28, 8, null, () -> !panel.busy);
+                right - 84, rowY + 2, 84, 28, 8, null, () -> !panel.busy);
         field.setAlignment(Align.center);
 
-        var control = new NumberControl(key, ui.scene, field, errorLabel, min, max);
+        var control = new NumberControl(key, ui, field, errorLabel, min, max);
         control.slider = ui.slider(body, min, max, key.step, Math.clamp(value, min, max),
-                352, rowY + 6, 348, control::slide, () -> !panel.busy);
+                352, rowY + 6, controlsWidth - 92, control::slide, () -> !panel.busy);
         inputs.add(control.draft);
     }
 
@@ -173,7 +211,10 @@ final class Inspector {
         } else {
             double length = Double.parseDouble(state.value(Parameter.LENGTH, kind));
             double tilt = Double.parseDouble(state.value(Parameter.TILT, kind));
-            hText = t("height", Parameter.format(length * Math.cos(Math.toRadians(tilt))));
+            String label = tilt == 0 ? "height.up" : tilt < 90 ? "height.rising" : tilt == 90 ? "height.level"
+                    : tilt < 180 ? "height.falling" : "height.down";
+            double distance = tilt == 90 ? length : Math.abs(length * Math.cos(Math.toRadians(tilt)));
+            hText = t(label, Parameter.format(distance));
         }
         String dText;
         if (state.varies(Parameter.YAW)) {
@@ -187,12 +228,14 @@ final class Inspector {
 
     private final class NumberControl {
         private final Parameter key;
+        private final ConsoleWidgets ui;
         private final DraftInput draft;
         private Slider slider;
 
-        NumberControl(Parameter key, arc.scene.Scene scene, TextField field, Label error, double min, double max) {
+        NumberControl(Parameter key, ConsoleWidgets ui, TextField field, Label error, double min, double max) {
             this.key = key;
-            draft = new DraftInput(scene, field, error, raw -> {
+            this.ui = ui;
+            draft = new DraftInput(ui.scene, field, error, raw -> {
                 String normalized = key.normalize(raw, min, max);
                 double value = Double.parseDouble(normalized);
                 slider.setValue((float) value, false);
@@ -209,6 +252,7 @@ final class Inspector {
 
         private void apply(String raw) {
             panel.selection.patch.putString(key.key(), raw);
+            if (key == Parameter.TILT || key == Parameter.YAW) ui.refresh();
             estimate();
             panel.draft();
         }

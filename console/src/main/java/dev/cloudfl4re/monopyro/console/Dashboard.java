@@ -26,11 +26,11 @@ final class Dashboard {
     private final DeviceSidebar sidebar;
     private final Inspector inspector;
     private final LayoutList layouts;
+    private final StagePanel stagePanel;
     private final EnumSet<Section> pending = EnumSet.allOf(Section.class);
     private boolean chromeBuilt;
     private ConsoleDrawables.Box dot;
-    private Label titleLabel, statusLabel, summaryLabel, footerLabel, rightFooterLabel;
-    private ConsoleDrawables.ActionButton layoutsPill;
+    private Label titleLabel, statusLabel, footerLabel, rightFooterLabel;
     private String lastTitle = "", lastEditor = "", lastNotice = "", lastHover = "", lastSwitcherKey = "";
     private int lastNoticeId = -1, lastTab = -1, lastSelected = -1, lastGroups = -1, lastLayoutCount = -1;
     private boolean lastDirty, lastSaving, lastInvalid, lastBusy, lastLocked, statusChanged = true;
@@ -43,6 +43,7 @@ final class Dashboard {
         sidebar = new DeviceSidebar(panel);
         inspector = new Inspector(panel);
         layouts = new LayoutList(panel);
+        stagePanel = new StagePanel(panel);
         body.setTransform(false);
         body.touchable = Touchable.childrenOnly;
         switcher.setTransform(false);
@@ -67,6 +68,10 @@ final class Dashboard {
 
     void scrollTo(UUID id) {
         sidebar.scrollTo(id);
+    }
+
+    void resetScroll() {
+        sidebar.resetScroll();
     }
 
     void build() {
@@ -96,21 +101,34 @@ final class Dashboard {
         surface(root, 0, 0, PanelMount.WIDTH, PanelMount.HEIGHT, ConsoleDrawables.box(BG, BORDER, 1, 16));
         surface(root, 16, 780, PanelMount.WIDTH - 32, 48, PANEL_BOX);
 
-        add(root, panel.mount.grip, 16, 780, 214, 48);
-        titleLabel = chrome.text(panel.mount.grip, headerTitle(), 16, 10, 192, 28, 1.14f, INK, Align.left);
+        add(root, panel.mount.grip, 16, 780, 186, 48);
+        titleLabel = chrome.text(panel.mount.grip, headerTitle(), 14, 10, 166, 28, 1f, INK, Align.left);
 
-        surface(root, 234, 792, 112, 24, CARD_BOX);
+        surface(root, 208, 792, 98, 24, CARD_BOX);
         dot = ConsoleDrawables.solid(OK, 4);
-        surface(root, 244, 800, 8, 8, dot);
-        statusLabel = chrome.text(root, t("ready"), 258, 794, 82, 20, .78f, SECONDARY, Align.left);
+        surface(root, 218, 800, 8, 8, dot);
+        statusLabel = chrome.text(root, t("ready"), 232, 794, 68, 20, .76f, SECONDARY, Align.left);
 
-        surface(root, 354, 788, 288, 32, CARD_BOX);
-        summaryLabel = chrome.text(root, "", 366, 794, 264, 20, .82f, INK, Align.left);
+        chrome.button(root, t("parameters"), 314, 788, 96, 32, () -> panel.page(0),
+                () -> panel.selection.tab == 0 || panel.selection.tab == 3, () -> !panel.busy, false, false);
+        chrome.button(root, t("operate"), 418, 788, 96, 32, () -> panel.page(2),
+                () -> panel.selection.tab == 2, () -> !panel.busy, false, false);
 
-        add(root, switcher, 650, 788, 304, 32);
+        var warning = surface(root, 520, 786, 212, 36, ConsoleDrawables.box(WARN, WARN, 1, 10));
+        var stage = chrome.button(root, "", 522, 788, 208, 32, () -> panel.page(panel.selection.tab == 4 ? 0 : 4),
+                () -> panel.selection.tab == 4, () -> !panel.busy, false, false);
+        stage.getLabel().setEllipsis(true);
+        chrome.bind(() -> {
+            var state = panel.selection;
+            warning.visible = !state.hasBoundStage();
+            String label = warning.visible ? t("stage_prompt") : t("stage_bound", state.boundStageName());
+            if (!label.contentEquals(stage.getText())) stage.setText(label);
+        });
+
+        add(root, switcher, 738, 788, 218, 32);
 
         chrome.button(root, t("layouts"), 964, 788, 78, 32,
-                () -> panel.change(() -> panel.selection.tab = panel.selection.tab == 1 ? 0 : 1),
+                () -> panel.page(panel.selection.tab == 1 ? 0 : 1),
                 () -> panel.selection.tab == 1, () -> !panel.busy, false, false);
         chrome.button(root, t(panel.slot == 0 ? "place" : "screen"), 1050, 788, 100, 32, () -> {
             if (panel.slot == 0) panel.place();
@@ -143,19 +161,25 @@ final class Dashboard {
     private void buildBody() {
         sidebar.save();
         layouts.save();
+        stagePanel.save();
         body.clearChildren();
         ui.clear();
         inspector.clear();
-        layoutsPill = null;
-
-        buildTabs();
-        buildGroups();
-
-        if (panel.selection.tab == 0) {
-            sidebar.build(ui, body);
-            inspector.build(ui, body);
-        } else {
-            layouts.build(ui, body);
+        switch (panel.selection.tab) {
+            case 0 -> {
+                buildTabs();
+                buildGroups();
+                sidebar.build(ui, body);
+                inspector.build(ui, body);
+            }
+            case 1 -> {
+                ui.text(body, t("layouts"), 32, 704, 420, 36, 1.18f, INK, Align.left);
+                ui.text(body, t("layout_tip"), 464, 704, 816, 36, .88f, SECONDARY, Align.right);
+                layouts.build(ui, body);
+            }
+            case 2 -> new OperatorPanel(panel, ui, body).build();
+            case 3 -> new TimingPanel(panel, ui, body).build();
+            case 4 -> stagePanel.build(ui, body);
         }
         ui.refresh();
     }
@@ -166,28 +190,29 @@ final class Dashboard {
         surface(body, 16, 732, PanelMount.WIDTH - 32, 40, PANEL_BOX);
 
         int[] counts = new int[DeviceKind.values().length + 1];
-        counts[0] = directory.devices.size();
-        for (var device : directory.devices.values()) counts[device.kind().ordinal() + 1]++;
+        var devices = directory.devicesInStage(state.stageId);
+        counts[0] = devices.size();
+        for (var device : devices) counts[device.kind().ordinal() + 1]++;
         for (int i = 0; i < counts.length; i++) {
-            int filter = i;
-            String label = t("filter." + i) + "  " + counts[i];
-            ui.button(body, label, 24 + i * 138, 736, 132, 32, () -> panel.change(() -> {
+            int filter = i == 0 ? 0 : ShowColumns.ORDER.get(i - 1).ordinal() + 1;
+            String label = t("filter." + filter) + " " + counts[filter];
+            ui.button(body, label, 24 + i * 108, 736, 104, 32, () -> panel.change(() -> {
                 state.tab = 0;
                 state.filter = filter;
                 state.page = 0;
                 sidebar.resetScroll();
-            }), () -> state.tab == 0 && state.filter == filter, () -> !panel.busy, false, false);
+            }), () -> state.tab == 0 && state.filter == filter, () -> !panel.busy, false, false)
+                    .getLabel().setFontScale(.76f);
         }
 
         TextField searchField = ui.field(body, state.search, t("search_hint"),
-                738, 736, 226, 32, 48, text -> applySearch(text), () -> !panel.busy);
-        ui.button(body, t("search"), 970, 736, 64, 32,
+                786, 736, 186, 32, 48, this::applySearch, () -> !panel.busy);
+        ui.button(body, t("search"), 978, 736, 58, 32,
                 () -> applySearch(searchField.getText()),
                 NEVER, () -> !panel.busy, false, false);
 
-        layoutsPill = ui.button(body, layoutsPillText(), 1044, 736, 252, 32,
-                () -> panel.change(() -> state.tab = state.tab == 1 ? 0 : 1),
-                () -> state.tab == 1, () -> !panel.busy, false, false);
+        ui.button(body, t("timing"), 1044, 736, 252, 32,
+                () -> panel.page(3), NEVER, () -> !panel.busy && state.hasBoundStage(), false, false);
     }
 
     private void applySearch(String text) {
@@ -205,6 +230,10 @@ final class Dashboard {
         var directory = panel.session.directory;
         boolean hasSelection = !state.selected().isEmpty();
         surface(body, 16, 684, PanelMount.WIDTH - 32, 40, PANEL_BOX);
+        if (!state.hasBoundStage()) {
+            ui.text(body, t("stage_usage"), 32, 690, 1256, 28, .84f, SECONDARY, Align.left);
+            return;
+        }
 
         TextField groupName = ui.field(body, panel.groupField, t("group_hint"),
                 24, 688, 152, 32, 24, text -> {
@@ -252,7 +281,8 @@ final class Dashboard {
             String name = names.get(i);
             int x = startX + j * 206;
             surface(body, x, 688, 198, 32, CARD_BOX);
-            String label = Lang.cut(name, 10) + "  " + directory.groups.get(name).size();
+            long count = directory.groups.get(name).stream().filter(state::onStage).count();
+            String label = Lang.cut(name, 10) + "  " + count;
             ui.button(body, label, x + 4, 692, 152, 24, () -> {
                 panel.groupField = name;
                 if (state.groupNames.size() >= 64 && !state.groupNames.contains(name)) {
@@ -280,8 +310,8 @@ final class Dashboard {
         boolean invalid = live && inspector.validate();
         String hovered = live ? sidebar.hoveredHint() : "";
         String currentTitle = headerTitle();
-        int selectedCount = state.selected().size();
-        int groupCount = state.groupNames.size();
+        int selectedCount = live ? state.selected().size() : 0;
+        int groupCount = live ? state.groupNames.size() : 0;
         int layoutCount = panel.session.layouts.size();
         String switcherKey = switcherKey();
 
@@ -321,6 +351,7 @@ final class Dashboard {
         lastTitle = currentTitle;
 
         if (live) inspector.syncActions(dirty, invalid);
+        else if (state.tab == 2 || state.tab == 3) ui.refresh();
         setText(titleLabel, currentTitle);
 
         int dotColor = (panel.busy || invalid) ? OFF : (dirty || panel.saving()) ? WARN : OK;
@@ -332,33 +363,27 @@ final class Dashboard {
                 : t("ready");
         setText(statusLabel, statusText);
 
-        String summary = selectedCount == 0 && groupCount == 0 ? t("nothing")
+        String summary = selectedCount == 0 && groupCount == 0 ? ""
                 : groupCount == 0 ? t("selected", selectedCount)
                 : t("selected_groups", selectedCount, groupCount);
-        setText(summaryLabel, panel.busy ? t("editing", panel.editor) : summary);
-
-        if (layoutsPill != null) {
-            String pillText = layoutsPillText();
-            if (!pillText.contentEquals(layoutsPill.getText())) layoutsPill.setText(pillText);
-        }
 
         String notice = panel.notice;
         if (!notice.isEmpty()) {
             setText(footerLabel, notice);
             footerLabel.setColor(color(panel.warning ? OFF : INK));
         } else {
-            String idle = !live ? t("layout_tip")
-                    : panel.busy ? t("readonly")
-                    : selectedCount == 0 ? t("choose")
-                    : t("auto_save_tip");
+            String idle = state.hasBoundStage()
+                    ? t("stage_footer", state.boundStageName(), panel.session.directory.devicesInStage(state.stageId).size())
+                    : t("stage_footer_unbound");
             setText(footerLabel, idle);
-            footerLabel.setColor(color(MUTED));
+            footerLabel.setColor(color(state.hasBoundStage() ? SECONDARY : WARN));
         }
 
-        String rightHint = !hovered.isEmpty() ? hovered
-                : !live ? t("layout_keep")
-                : panel.busy ? t("editing", panel.editor)
-                : "";
+        String rightHint = panel.busy ? t("editing", panel.editor)
+                : !hovered.isEmpty() ? hovered
+                : state.tab == 1 ? t("layout_keep")
+                : state.tab == 2 ? t("operate_tip")
+                : state.tab == 3 ? t("timing_tip") : summary;
         setText(rightFooterLabel, rightHint);
 
         if (!switcherKey.equals(lastSwitcherKey)) {
@@ -378,12 +403,12 @@ final class Dashboard {
             int x = 0;
             for (var entry : slots.entrySet()) {
                 int slot = entry.getKey();
-                switcherUi.button(switcher, "#" + slot, x, 0, 34, 32, () -> panel.change(() -> {
-                    panel.selection.tab = 1;
-                    panel.selection.layout = slot;
-                }), () -> panel.selection.tab == 1 ? panel.selection.layout == slot : panel.slot == slot,
+                switcherUi.button(switcher, "#" + slot, x, 0, 25, 32, () -> {
+                    panel.page(1);
+                    if (panel.selection.tab == 1) panel.change(() -> panel.selection.layout = slot, Section.LAYOUTS);
+                }, () -> panel.selection.tab == 1 ? panel.selection.layout == slot : panel.slot == slot,
                         () -> !panel.busy, false, false);
-                x += 37;
+                x += 27;
             }
             switcherUi.refresh();
         });
@@ -398,10 +423,6 @@ final class Dashboard {
 
     private String headerTitle() {
         return panel.slot == 0 ? t("console_title") : Lang.cut(panel.title, 14);
-    }
-
-    private String layoutsPillText() {
-        return t("layouts") + " · " + t("usage", panel.session.layouts.size());
     }
 
     void dispose() {

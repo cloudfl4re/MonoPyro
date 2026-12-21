@@ -16,13 +16,21 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 
 final class Directory {
+    record StageEntry(String id, String name, int count) {}
+
     final Map<UUID, DeviceInfo> devices = new LinkedHashMap<>();
     final Map<String, Set<UUID>> groups = new LinkedHashMap<>();
-    final List<DeviceInfo> sorted = new ArrayList<>();
+    final Map<String, String> stages = new LinkedHashMap<>();
+    final List<StageEntry> stageList = new ArrayList<>();
+    private final Map<String, List<DeviceInfo>> byStage = new LinkedHashMap<>();
 
     void begin(CompoundTag message) {
-        devices.clear();
-        groups.clear();
+        for (var entry : message.getList("stages", Tag.TAG_COMPOUND)) {
+            var stage = (CompoundTag) entry;
+            var item = new StageEntry(stage.getString("id"), stage.getString("name"), stage.getInt("count"));
+            stageList.add(item);
+            stages.put(item.id(), item.name());
+        }
         for (var name : Tags.names(message, "groups")) groups.put(name, new LinkedHashSet<>());
     }
 
@@ -35,10 +43,27 @@ final class Directory {
         }
     }
 
-    void finish() {
-        sorted.clear();
-        sorted.addAll(devices.values());
-        sorted.sort(Comparator.comparing(DeviceInfo::name).thenComparing(DeviceInfo::pos));
+    void replace(Directory incoming) {
+        devices.clear();
+        devices.putAll(incoming.devices);
+        groups.clear();
+        groups.putAll(incoming.groups);
+        stages.clear();
+        stages.putAll(incoming.stages);
+        stageList.clear();
+        stageList.addAll(incoming.stageList);
+        byStage.clear();
+        for (var device : devices.values()) {
+            if (!device.stageId().isEmpty() && stages.containsKey(device.stageId())) {
+                byStage.computeIfAbsent(device.stageId(), id -> new ArrayList<>()).add(device);
+            }
+        }
+        var order = Comparator.comparing(DeviceInfo::name).thenComparing(DeviceInfo::pos);
+        byStage.values().forEach(list -> list.sort(order));
+    }
+
+    List<DeviceInfo> devicesInStage(String stageId) {
+        return byStage.getOrDefault(stageId, List.of());
     }
 
     Set<UUID> members(Collection<String> names) {

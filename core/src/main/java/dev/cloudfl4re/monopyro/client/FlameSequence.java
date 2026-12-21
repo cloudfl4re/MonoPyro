@@ -6,32 +6,22 @@ import net.minecraft.world.phys.Vec3;
 
 import static dev.cloudfl4re.monopyro.client.ParticleLayer.*;
 
-final class FlameSequence extends Sequence {
-    private final double length;
-    private final double width;
-    private final double phase;
+final class FlameSequence extends JetSequence {
     private final double turn;
-    private final double flight;
-    private final int primary;
-    private final int hot;
-    private final int rim;
 
     FlameSequence(Shot shot, int detail, PyroPool pool) {
         super(shot, detail, pool);
-        length = settings.length() * random.nextDouble(.88, 1.12);
-        width = (.14 + length * .077) * random.nextDouble(.86, 1.16);
-        phase = random.nextDouble(2 * Math.PI);
         turn = random.nextDouble(.38, .82) * (random.nextBoolean() ? 1 : -1);
-        flight = 4.6 + Math.sqrt(length) * 1.4;
-        primary = settings.color() < 0 ? mix(0xff840a, 0xffc449, random.nextDouble(.1, .84)) : settings.color();
-        hot = mix(primary, 0xfff8e5, .72);
-        rim = settings.color() < 0 ? 0xff5506 : mix(primary, 0xffffff, .05);
     }
 
     @Override
-    boolean frame(int age) {
-        int duration = settings.ticks();
-        if (age >= duration + 3) return false;
+    boolean jetFrame(int age) {
+        int duration = sprayTicks;
+        if (age >= duration + 3) return age < duration + flight;
+        double length = reach;
+        int primary = color;
+        int hot = mix(primary, 0xfff8e5, .72);
+        int rim = 0xff5506;
         var r = new SplittableRandom(shot.seed() + age * 0x9e3779b97f4a7c15L);
         double angle = phase + turn * age;
         if (age < duration) {

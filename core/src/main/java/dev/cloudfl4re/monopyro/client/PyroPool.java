@@ -1,11 +1,17 @@
 package dev.cloudfl4re.monopyro.client;
 
+import java.util.Arrays;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
 final class PyroPool {
     static final int MAX_PARTICLES = 16384;
     static final int MAX_TRAILS = 3072;
     static final int MAX_TRAIL_POINTS = 36;
+    private static final int RECYCLE_THRESHOLD = ParticleBudget.LIMIT - MAX_TRAILS;
 
     final byte[] layer = new byte[MAX_PARTICLES];
     final float[] px = new float[MAX_PARTICLES];
@@ -27,7 +33,32 @@ final class PyroPool {
     final float[] b = new float[MAX_PARTICLES];
     final float[] a = new float[MAX_PARTICLES];
     final float[] seed = new float[MAX_PARTICLES];
+    final float[] aspect = new float[MAX_PARTICLES];
+    final float[] rotX = new float[MAX_PARTICLES];
+    final float[] rotY = new float[MAX_PARTICLES];
+    final float[] rotZ = new float[MAX_PARTICLES];
+    final float[] prevRotX = new float[MAX_PARTICLES];
+    final float[] prevRotY = new float[MAX_PARTICLES];
+    final float[] prevRotZ = new float[MAX_PARTICLES];
+    final float[] spinX = new float[MAX_PARTICLES];
+    final float[] spinY = new float[MAX_PARTICLES];
+    final float[] spinZ = new float[MAX_PARTICLES];
+    final float[] waveAmp = new float[MAX_PARTICLES];
+    final float[] twist = new float[MAX_PARTICLES];
+    final float[] linger = new float[MAX_PARTICLES];
+    private final float[] airLife = new float[MAX_PARTICLES];
+    private final float[] fallSpeed = new float[MAX_PARTICLES];
+    final byte[] settled = new byte[MAX_PARTICLES];
+    private final float[][] confettiFields = {
+            aspect, rotX, rotY, rotZ, prevRotX, prevRotY, prevRotZ, spinX, spinY, spinZ, waveAmp, twist,
+            linger, airLife, fallSpeed
+    };
+    private final long[] settledSlots = new long[MAX_PARTICLES];
+    private int settledCount;
+    private int recycled;
+    private final BlockPos.MutableBlockPos collisionPos = new BlockPos.MutableBlockPos();
     final int[] order = new int[MAX_PARTICLES];
+    final SmokeSequence[] smokeOwner = new SmokeSequence[MAX_PARTICLES];
     final int[] trailSlot = new int[MAX_PARTICLES];
     int count;
     private int nextOrder;
@@ -64,11 +95,19 @@ final class PyroPool {
         return count + trailCount;
     }
 
+    int activeCount() {
+        return liveCount() - (settledCount - recycled);
+    }
+
     boolean isEmpty() {
         return count == 0 && trailCount == 0;
     }
 
     void clear() {
+        Arrays.fill(smokeOwner, 0, count, null);
+        for (var field : confettiFields) Arrays.fill(field, 0, count, 0f);
+        Arrays.fill(settled, 0, count, (byte) 0);
+        settledCount = recycled = 0;
         count = 0;
         trailCount = 0;
         nextOrder = 0;
@@ -77,35 +116,53 @@ final class PyroPool {
     }
 
     void emit(ParticleLayer kind, Vec3 origin, Vec3 localPos, Vec3 velocity, double particleSize, double life,
-              int rgb, double intensity, double alpha, long rawSeed) {
-        if (count >= MAX_PARTICLES || !budget.reserve(kind)) return;
+              int rgb, double intensity, double alpha, long rawSeed, SmokeSequence owner) {
+        emit(kind, origin, localPos.x, localPos.y, localPos.z, velocity.x, velocity.y, velocity.z,
+                particleSize, life, rgb, intensity, alpha, rawSeed, owner);
+    }
+
+    int emit(ParticleLayer kind, Vec3 origin, double x, double y, double z, double dx, double dy, double dz,
+             double particleSize, double life, int rgb, double intensity, double alpha, long rawSeed, SmokeSequence owner) {
+        boolean recycle = liveCount() >= RECYCLE_THRESHOLD && recycled < settledCount;
+        if ((!recycle && count >= MAX_PARTICLES) || !budget.reserve(kind)) return -1;
         if (!hasAnchor) {
             anchorX = origin.x;
             anchorY = origin.y;
             anchorZ = origin.z;
             hasAnchor = true;
         }
-        int i = count++;
-        float wx = (float) (origin.x + localPos.x - anchorX);
-        float wy = (float) (origin.y + localPos.y - anchorY);
-        float wz = (float) (origin.z + localPos.z - anchorZ);
-        float vxf = (float) velocity.x;
-        float vyf = (float) velocity.y;
-        float vzf = (float) velocity.z;
+        int i;
+        if (recycle) {
+            if (recycled == 0) Arrays.sort(settledSlots, 0, settledCount);
+            i = (int) settledSlots[recycled++];
+            for (var field : confettiFields) field[i] = 0f;
+            settled[i] = 0;
+        } else {
+            i = count++;
+        }
+        float wx = (float) (origin.x + x - anchorX);
+        float wy = (float) (origin.y + y - anchorY);
+        float wz = (float) (origin.z + z - anchorZ);
         layer[i] = (byte) kind.ordinal();
         prevX[i] = wx;
         prevY[i] = wy;
         prevZ[i] = wz;
-        px[i] = wx + vxf;
-        py[i] = wy + vyf;
-        pz[i] = wz + vzf;
-        vx[i] = vxf;
-        vy[i] = vyf;
-        vz[i] = vzf;
+        vx[i] = (float) dx;
+        vy[i] = (float) dy;
+        vz[i] = (float) dz;
         size[i] = (float) particleSize;
-        double rad = ((rawSeed >>> 40) * (Math.TAU / 16777216.0));
-        cosRot[i] = (float) Math.cos(rad);
-        sinRot[i] = (float) Math.sin(rad);
+        if (kind.pass == ParticleLayer.Pass.CONFETTI) {
+            px[i] = wx;
+            py[i] = wy;
+            pz[i] = wz;
+        } else {
+            px[i] = wx + vx[i];
+            py[i] = wy + vy[i];
+            pz[i] = wz + vz[i];
+            double rad = (rawSeed >>> 40) * (Math.TAU / 16777216.0);
+            cosRot[i] = (float) Math.cos(rad);
+            sinRot[i] = (float) Math.sin(rad);
+        }
         age[i] = 0f;
         float lifeTicks = Math.max(1f, (float) life);
         maxAge[i] = lifeTicks;
@@ -124,6 +181,7 @@ final class PyroPool {
         a[i] = (float) alpha;
         seed[i] = ((rawSeed >>> 16) & 0xFFFF) / 65535f;
         order[i] = nextOrder++;
+        smokeOwner[i] = owner;
         if (kind.trail && trailCount < MAX_TRAILS) {
             int t = trailCount++;
             trailSlot[i] = t;
@@ -145,9 +203,33 @@ final class PyroPool {
         } else {
             trailSlot[i] = -1;
         }
+        return i;
     }
 
-    void tick() {
+    void emitConfetti(ParticleLayer kind, Vec3 origin, double x, double y, double z, double dx, double dy, double dz,
+                      double halfWidth, double aspectRatio, double life, double lingerTicks, int rgb, double alpha, long rawSeed,
+                      float initPitch, float initYaw, float initRoll, float spinX, float spinY, float spinZ,
+                      float waveAmp, float twistSigned) {
+        int i = emit(kind, origin, x, y, z, dx, dy, dz, halfWidth, life, rgb, 1, alpha, rawSeed, null);
+        if (i < 0) return;
+        aspect[i] = (float) aspectRatio;
+        linger[i] = (float) lingerTicks;
+        airLife[i] = maxAge[i];
+        double rise = Math.max(0, dy) * kind.friction / (1 - kind.friction);
+        fallSpeed[i] = (float) ((rise + 1.5) / Math.max(1, (life - 18) * .8));
+        prevRotX[i] = rotX[i] = initPitch;
+        prevRotY[i] = rotY[i] = initYaw;
+        prevRotZ[i] = rotZ[i] = initRoll;
+        this.spinX[i] = spinX;
+        this.spinY[i] = spinY;
+        this.spinZ[i] = spinZ;
+        this.waveAmp[i] = waveAmp;
+        twist[i] = twistSigned;
+        settled[i] = 0;
+    }
+
+    void tick(Level level) {
+        settledCount = recycled = 0;
         if (isEmpty()) {
             hasAnchor = false;
             return;
@@ -179,6 +261,12 @@ final class PyroPool {
                 appendTrailPoint(ts, curX, curY, curZ, now, false);
             }
             ParticleLayer kind = ParticleLayer.VALUES[layer[i]];
+            if (kind.pass == ParticleLayer.Pass.CONFETTI) {
+                tickConfetti(i, kind, level);
+                if (settled[i] != 0) settledSlots[settledCount++] = (long) order[i] << 32 | i;
+                i++;
+                continue;
+            }
             if (kind.physics) {
                 vy[i] -= kind.gravityPerTick;
                 float fr = kind.friction;
@@ -247,6 +335,101 @@ final class PyroPool {
         }
     }
 
+    private void tickConfetti(int i, ParticleLayer kind, Level level) {
+        prevRotX[i] = rotX[i];
+        prevRotY[i] = rotY[i];
+        prevRotZ[i] = rotZ[i];
+        if (settled[i] != 0) {
+            if (level == null || ((int) age[i] + order[i]) % 5 != 0 || supported(i, level)) return;
+            settled[i] = 0;
+            age[i] = 10f;
+            maxAge[i] = airLife[i];
+        }
+
+        float spd = Mth.sqrt(vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]);
+        float glide = Math.clamp(1f - spd / .42f, 0f, 1f);
+        boolean rising = vy[i] > 0f;
+        boolean ribbon = kind == ParticleLayer.RIBBON;
+        float drag = rising ? kind.friction : ribbon ? .865f : .845f;
+        float gravity = (ribbon ? .0082f : .0056f) * (.78f + .44f * seed[i]);
+        if (rising) gravity *= 1f + .55f * (1f - glide);
+        else gravity = Math.max(gravity, fallSpeed[i] * (1f - drag));
+        vx[i] *= drag;
+        vy[i] = vy[i] * drag - gravity;
+        vz[i] *= drag;
+
+        float phase = age[i] * (.135f + .095f * seed[i]) + seed[i] * 31.7f;
+        float sway = Mth.sin(phase) * glide;
+        if (glide > 0f) {
+            float drift = sway * (ribbon ? .011f : .015f);
+            float wind = .004f * glide;
+            float x = px[i] * .19f, y = py[i] * .19f - simTick * .018f, z = pz[i] * .19f;
+            vx[i] += Mth.cos(rotY[i]) * drift + wind * signedNoise3(x, y, z);
+            vz[i] += Mth.sin(rotY[i]) * drift + wind * signedNoise3(x + 17.3f, y + 9.1f, z + 5.7f);
+            vy[i] += .0035f * glide * Mth.sin(phase * 1.7f);
+        }
+        if (glide < .5f) {
+            float weight = .48f * (1f - 2f * glide);
+            float pitch = (float) Math.atan2(Mth.sqrt(vx[i] * vx[i] + vz[i] * vz[i]), vy[i]);
+            float yawDelta = (float) Math.atan2(vx[i], vz[i]) - rotY[i];
+            rotX[i] += (pitch - rotX[i]) * weight;
+            rotY[i] += (yawDelta - Math.round(yawDelta / Mth.TWO_PI) * Mth.TWO_PI) * weight;
+        }
+        rotX[i] += spinX[i] * glide + .08f * sway;
+        rotY[i] += spinY[i] * glide;
+        rotZ[i] += spinZ[i] * (.22f + .78f * glide) + .045f * sway;
+        int steps = Math.max(1, Mth.ceil(Math.max(Math.abs(vx[i]), Math.max(Math.abs(vy[i]), Math.abs(vz[i])))));
+        float dx = vx[i] / steps, dy = vy[i] / steps, dz = vz[i] / steps;
+        for (int step = 0; step < steps; step++) {
+            float nx = px[i] + dx, ny = py[i] + dy, nz = pz[i] + dz;
+            if (level != null && collide(i, level, nx, ny, nz)) break;
+            px[i] = nx;
+            py[i] = ny;
+            pz[i] = nz;
+        }
+    }
+
+    private boolean supported(int i, Level level) {
+        double x = anchorX + px[i], z = anchorZ + pz[i];
+        double top = anchorY + py[i] - .010f - seed[i] * .024f;
+        collisionPos.set(x, top - .001, z);
+        var shape = level.getBlockState(collisionPos).getCollisionShape(level, collisionPos);
+        if (shape.isEmpty()) return false;
+        double support = shape.max(Direction.Axis.Y, z - collisionPos.getZ(), x - collisionPos.getX());
+        return Math.abs(collisionPos.getY() + support - top) < .005;
+    }
+
+    private boolean collide(int i, Level level, float nx, float ny, float nz) {
+        collisionPos.set(anchorX + nx, anchorY + ny, anchorZ + nz);
+        var shape = level.getBlockState(collisionPos).getCollisionShape(level, collisionPos);
+        if (shape.isEmpty()) return false;
+        double z = anchorZ + nz - collisionPos.getZ(), x = anchorX + nx - collisionPos.getX();
+        double top = collisionPos.getY() + shape.max(Direction.Axis.Y, z, x);
+        double bottom = collisionPos.getY() + shape.min(Direction.Axis.Y, z, x);
+        if (anchorY + ny > top || anchorY + ny < bottom) return false;
+        if (vy[i] < 0 && anchorY + py[i] >= top - .15) {
+            px[i] = nx;
+            py[i] = (float) (top + .010f + seed[i] * .024f - anchorY);
+            pz[i] = nz;
+            vx[i] = vy[i] = vz[i] = 0f;
+            settled[i] = 1;
+            prevRotX[i] = rotX[i] = (float) (Math.PI * .5);
+            prevRotZ[i] = rotZ[i] = 0f;
+            waveAmp[i] = .012f;
+            twist[i] = twist[i] >= 0 ? .01f : -.01f;
+            age[i] = 0f;
+            maxAge[i] = linger[i] <= 0f ? 12f : Math.max(12f, linger[i] * (.85f + .30f * seed[i]));
+        } else if (vy[i] > 0 && anchorY + py[i] <= bottom + .15) {
+            vy[i] = -Math.abs(vy[i]) * .18f;
+            vx[i] += Mth.cos(rotY[i]) * .045f;
+            vz[i] += Mth.sin(rotY[i]) * .045f;
+        } else {
+            vx[i] *= -.25f;
+            vz[i] *= -.25f;
+        }
+        return true;
+    }
+
     private void appendTrailPoint(int t, float x, float y, float z, float now, boolean force) {
         int base = t * MAX_TRAIL_POINTS;
         int head = trailHead[t];
@@ -268,6 +451,17 @@ final class PyroPool {
 
     private void removeParticle(int i) {
         int last = --count;
+        smokeOwner[i] = smokeOwner[last];
+        smokeOwner[last] = null;
+        if (ParticleLayer.VALUES[layer[i]].pass == ParticleLayer.Pass.CONFETTI
+                || ParticleLayer.VALUES[layer[last]].pass == ParticleLayer.Pass.CONFETTI) {
+            for (var field : confettiFields) {
+                field[i] = field[last];
+                field[last] = 0f;
+            }
+            settled[i] = settled[last];
+            settled[last] = 0;
+        }
         if (i == last) return;
         layer[i] = layer[last];
         px[i] = px[last];

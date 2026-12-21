@@ -17,6 +17,14 @@ enum ParticleLayer {
             0.40f, 1f, 1.05f, 1.45f,
             curve(1f, 0.92f, 0.80f, 0.24f),
             gradient(0xffffffff, 0xebffffff, 0x66fff1d9, 0x00ffecd5)),
+    SPARK_STREAM(Pass.GLOW, true, 3.2f, .02f, true, .935f, .95f, false, false, false, 0f, 0f, 0f, 0f, false, 0f, 0f,
+            .4f, 1f, 1.18f, 1.15f,
+            curve(1f, .96f, .78f, .28f),
+            gradient(0xffffffff, 0xfffffdf6, 0xe6fff5e0, 0x00ffeac4)),
+    SPARK_FLECK(Pass.GLOW, true, 1.55f, .02f, true, .945f, 1.18f, false, false, false, 0f, 0f, 0f, 0f, true, .22f, .05f,
+            .4f, 1f, 1.04f, 1.15f,
+            curve(.85f, .98f, .79f, .32f),
+            gradient(0xffffffff, 0xfffffaf0, 0xfafff2d8, 0xaaffe6ba, 0x00ffdca0)),
     PLUME(Pass.SMOKE, false, 0f, 0f, false, 1f, 0f, true, false, false, 0.43f, 0.22f, 0.6f, 0.48f, false, 0f, 0f,
             0.58f, 0.042f, 0.18f, 1.0f,
             curve(0.20f, 0.65f, 0.91f, 1.28f),
@@ -60,10 +68,13 @@ enum ParticleLayer {
             0.58f, 0.042f, 0.18f, 1.0f,
             bezierCurve(0.44f, 0.86f, 1.38f, 1.90f),
             gradient(new float[]{0f, 0.18f, 0.48f, 0.76f, 1f},
-                    new int[]{0x00ffffff, 0xb8ffffff, 0x80e6edf7, 0x34e2e9f5, 0x00e1e8f6}));
+                    new int[]{0x00ffffff, 0xb8ffffff, 0x80e6edf7, 0x34e2e9f5, 0x00e1e8f6})),
+    RIBBON(0.35f, 0.82f, 0.895f),
+    CONFETTI(1f, 0.84f, 0.865f);
 
     enum Pass {
         SMOKE,
+        CONFETTI,
         FLAME,
         GLOW
     }
@@ -98,6 +109,20 @@ enum ParticleLayer {
     final float colorGamma;
     final float[] sizeLut;
     final float[] colorLut;
+
+    ParticleLayer(float initialSize, float fadeStart, float launchDrag) {
+        this(Pass.CONFETTI, false, 0f, 0f, false, launchDrag, 0f, false, false, false, 0f, 0f, 0f, 0f,
+                false, 0f, 0f, 0f, 0f, 0f, 1f, new float[LUT_SIZE + 1], new float[(LUT_SIZE + 1) * 4]);
+        for (int i = 0; i <= LUT_SIZE; i++) {
+            float t = i / (float) LUT_SIZE;
+            float u = Math.min(1f, t / .065f);
+            sizeLut[i] = initialSize + (1f - initialSize) * u * u * (3f - 2f * u);
+            float fade = Math.max(0f, (t - fadeStart) / (1f - fadeStart));
+            int base = i * 4;
+            colorLut[base] = colorLut[base + 1] = colorLut[base + 2] = 1f;
+            colorLut[base + 3] = 1f - fade * fade * (3f - 2f * fade);
+        }
+    }
 
     ParticleLayer(Pass pass, boolean stretched, float lengthScale, float velocityScale,
                   boolean physics, float friction, float gravityFactor,

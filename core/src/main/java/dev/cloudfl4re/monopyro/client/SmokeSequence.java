@@ -6,37 +6,35 @@ import net.minecraft.world.phys.Vec3;
 
 import static dev.cloudfl4re.monopyro.client.ParticleLayer.*;
 
-final class SmokeSequence extends Sequence {
+final class SmokeSequence extends JetSequence {
     private static final double VAPOR_DRAG = 0.78;
-    private final double reach, width, phase, spin, flight, launchSpeed;
-    private final int light, sprayTicks, dissipationTicks, totalTicks, rise, handoff;
-    private final boolean colored;
-    private final Vec3 drift;
+    private final double spin;
+    private double launchSpeed;
+    private int light, dissipationTicks, totalTicks, rise, handoff;
+    private boolean colored;
+    private Vec3 drift;
+    float volumeMix;
 
     SmokeSequence(Shot shot, int detail, PyroPool pool) {
         super(shot, detail, pool);
-        reach = settings.length() * random.nextDouble(.93, 1.07);
-        width = settings.width() * random.nextDouble(.93, 1.07);
-        phase = random.nextDouble(Math.TAU);
         spin = random.nextDouble(.41, .71) * (random.nextBoolean() ? 1 : -1);
-        sprayTicks = Math.max(1, settings.ticks());
+    }
+
+    @Override
+    boolean jetFrame(int age) {
         dissipationTicks = Math.max(4, settings.dissipationTicks());
         totalTicks = sprayTicks + dissipationTicks;
-        flight = 4.0 + .75 * Math.sqrt(reach);
+        if (age >= totalTicks) return false;
         double travelFactor = (1.0 - Math.pow(VAPOR_DRAG, flight)) / (1.0 - VAPOR_DRAG);
         launchSpeed = reach * .90 / travelFactor;
         colored = settings.color() >= 0;
-        light = colored ? mix(settings.color(), 0xffffff, .08) : 0xf3faff;
+        light = mix(color, 0xffffff, .08);
         double upDrift = Math.min(.021, .007 + reach * .0016);
         drift = new Vec3(Math.cos(phase), 0, Math.sin(phase)).scale(.011 * width).add(0, upDrift, 0);
         rise = Math.clamp((int) Math.round(flight * .52), 2, Math.max(2, totalTicks / 3));
         handoff = Math.clamp((int) Math.round(flight * .42), 1, Math.max(1, dissipationTicks / 4));
-    }
-
-    @Override
-    boolean frame(int age) {
         int rollEnd = Math.min(totalTicks - 2, Math.max(sprayTicks + handoff, rise + 2));
-        if (age >= Math.max(sprayTicks, rollEnd)) return false;
+        if (age >= Math.max(sprayTicks, rollEnd)) return true;
         if (age < sprayTicks) stream(age);
         if (age >= rise && age < rollEnd) roll(age, rollEnd);
         return true;

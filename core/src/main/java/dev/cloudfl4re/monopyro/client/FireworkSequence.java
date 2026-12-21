@@ -1,6 +1,7 @@
 package dev.cloudfl4re.monopyro.client;
 
 import dev.cloudfl4re.monopyro.api.BurstShape;
+import dev.cloudfl4re.monopyro.audio.StageSounds;
 import dev.cloudfl4re.monopyro.net.Shot;
 import java.util.SplittableRandom;
 import net.minecraft.world.phys.Vec3;
@@ -39,14 +40,16 @@ final class FireworkSequence extends Sequence {
     }
 
     @Override
-    boolean frame(int age) {
+    boolean frame(int age, PyroAudio audio) {
         if (age == 0) {
+            audio.hit(StageSounds.FIREWORK_LAUNCH.get(), origin, .85f, shot.seed());
             emit(COMET, Vec3.ZERO, initialVelocity, .39, flight + .5, mix(primary, secondary, .36), 1.7, .95, random.nextLong());
             emit(FLASH, Vec3.ZERO, axis.scale(.15), 1.65, 5, secondary, 1.50, .74, random.nextLong());
         }
         if (age < flight) {
             ascent(age);
         } else if (age == flight) {
+            audio.hit(StageSounds.FIREWORK_BURST.get(), origin.add(apex), .95f, ~shot.seed());
             burst();
         }
         return age <= flight;

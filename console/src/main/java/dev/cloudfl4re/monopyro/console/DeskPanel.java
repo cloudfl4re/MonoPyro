@@ -4,6 +4,8 @@ import arc.scene.ui.TextField;
 import com.github.squi2rel.arc.backend.minecraft.ArcRuntime;
 import dev.cloudfl4re.monopyro.api.DeskPose;
 import dev.cloudfl4re.monopyro.api.DeskView;
+import dev.cloudfl4re.monopyro.api.DeviceKind;
+import dev.cloudfl4re.monopyro.api.ShowMode;
 import dev.cloudfl4re.monopyro.api.Tags;
 import java.util.UUID;
 import net.minecraft.nbt.CompoundTag;
@@ -26,8 +28,10 @@ final class DeskPanel implements AutoCloseable {
     private long revision = -1;
     private CompoundTag lastView;
     private DeskView saving;
+    private CompoundTag pendingTiming;
     private DeskPose sentPose;
     private String pendingRemoval = "";
+    private String createdStage = "";
 
     DeskPanel(ConsoleSession session, int slot, CompoundTag data) {
         this.session = session;
@@ -41,8 +45,31 @@ final class DeskPanel implements AutoCloseable {
 
     void refresh(Dashboard.Section... sections) { dashboard.refresh(sections); }
 
-    void directoryChanged(boolean inventory, boolean groups) {
+    void showChanged() {
+        if (selection.tab == 2 || selection.tab == 3) dashboard.refresh(HEADER);
+    }
+
+    void directoryChanged(boolean inventory, boolean groups, boolean stages) {
+        String previous = selection.stageId;
         boolean changed = selection.directoryChanged();
+        if (!selection.stageId.equals(previous)) {
+            pendingTiming = null;
+            autoSaveAt = -1;
+            groupField = "";
+            mount.scene.unfocus(mount.root);
+        }
+        if (!createdStage.isEmpty()) {
+            if (!selection.hasBoundStage() && session.directory.stages.containsKey(createdStage)) {
+                bindStage(createdStage);
+                note(t("done.stage_create", selection.boundStageName()), false);
+            }
+            createdStage = "";
+        }
+        if (stages || inventory && selection.tab == 4) {
+            refresh();
+            return;
+        }
+        if ((selection.tab == 2 || selection.tab == 3) && inventory) refresh(DEVICES);
         if (selection.tab != 0) return;
         if (inventory || changed) refresh(DEVICES);
         if (groups || changed) refresh(GROUPS);
@@ -50,9 +77,23 @@ final class DeskPanel implements AutoCloseable {
     }
 
     void select(UUID id) {
+        flushAutoSave();
+        mount.scene.unfocus(mount.root);
         selection.only(id);
         dashboard.scrollTo(id);
         refresh();
+    }
+
+    void bindStage(String id) {
+        if (busy || selection.stageId.equals(id)) return;
+        flushAutoSave();
+        mount.scene.unfocus(mount.root);
+        groupField = "";
+        autoSaveAt = -1;
+        createdStage = "";
+        dashboard.resetScroll();
+        change(() -> selection.bindStage(id));
+        if (slot != 0) send("view");
     }
 
     void apply(CompoundTag data) {
@@ -77,6 +118,7 @@ final class DeskPanel implements AutoCloseable {
         if (reload) {
             selection.load(DeskView.read(view));
             dirty = localEdit = dragging = false;
+            pendingTiming = null;
             autoSaveAt = -1;
             mount.scene.unfocus(mount.root);
         }
@@ -90,6 +132,17 @@ final class DeskPanel implements AutoCloseable {
         flushAutoSave();
         autoSaveAt = -1;
         change(change, GROUPS, DEVICES, INSPECTOR, FOOTER);
+    }
+
+    void page(int tab) {
+        if (busy || selection.tab == tab) return;
+        if (dashboard.invalid()) {
+            note(t("invalid_short"), true);
+            return;
+        }
+        flushAutoSave();
+        mount.scene.unfocus(mount.root);
+        change(() -> selection.tab = tab);
     }
 
     void change(Runnable change, Dashboard.Section... sections) {
@@ -118,8 +171,14 @@ final class DeskPanel implements AutoCloseable {
     }
 
     void flushAutoSave() {
+        if (!busy && pendingTiming != null) {
+            pendingTiming.putLong("rev", revision);
+            pendingTiming.put("view", outgoingView().tag(true));
+            session.send(pendingTiming);
+            pendingTiming = null;
+        }
         if (busy || selection.patch.isEmpty() || selection.selected().isEmpty() || dashboard.invalid()) return;
-        if (saving != null && saving.selection().equals(selection.individual)
+        if (saving != null && saving.stageId().equals(selection.stageId) && saving.selection().equals(selection.individual)
                 && saving.groups().equals(selection.groupNames)
                 && saving.patch().equals(selection.patch)) {
             return;
@@ -130,13 +189,57 @@ final class DeskPanel implements AutoCloseable {
 
     boolean saving() { return saving != null; }
 
+    DeskView outgoingView() {
+        var view = selection.snapshot();
+        if (saving != null && saving.stageId().equals(view.stageId())
+                && saving.selection().equals(view.selection()) && saving.groups().equals(view.groups())) {
+            for (String key : saving.patch().getAllKeys()) {
+                if (saving.patch().getString(key).equals(view.patch().getString(key))) view.patch().remove(key);
+            }
+        }
+        return view;
+    }
+
+    void timing(DeviceKind kind, String field, int value) {
+        if (busy || !selection.hasBoundStage()) return;
+        if (pendingTiming != null && (!pendingTiming.getString("op").equals(field)
+                || !pendingTiming.getString("kind").equals(kind.name()))) flushAutoSave();
+        pendingTiming = message("timing");
+        pendingTiming.putString("stageId", selection.stageId);
+        pendingTiming.putString("kind", kind.name());
+        pendingTiming.putString("op", field);
+        pendingTiming.putInt("value", value);
+    }
+
+    void perform(DeviceKind kind, String op, ShowMode mode) {
+        if (busy || !selection.hasBoundStage()) return;
+        var request = message("perform");
+        request.putString("stageId", selection.stageId);
+        request.put("view", outgoingView().tag(true));
+        request.putString("op", op);
+        if (kind != null) request.putString("kind", kind.name());
+        if (mode != null) request.putString("mode", mode.name());
+        if (op.equals("loop")) request.putBoolean("enabled", !session.show(selection.stageId, kind).loop());
+        session.send(request);
+    }
+
+    void sendStage(String op, String stageId, String name) {
+        if (busy) return;
+        mount.scene.unfocus(mount.root);
+        var request = message(op);
+        request.putString("stageId", stageId);
+        request.putString("name", name.strip());
+        request.put("view", outgoingView().tag(true));
+        session.send(request);
+    }
+
     void send(String op) { send(op, ""); }
 
     void send(String op, String name) {
         if (busy) return;
-        if (op.equals("fire") || op.equals("screen") || op.equals("hide")) flushAutoSave();
+        if (op.equals("screen") || op.equals("hide")) flushAutoSave();
         if (op.equals("save") && selection.patch.isEmpty()) return;
-        var view = selection.snapshot();
+        var view = op.equals("save") ? selection.snapshot() : outgoingView();
         if (op.equals("save")) saving = view;
         var request = message(op);
         request.putString("name", name);
@@ -161,7 +264,7 @@ final class DeskPanel implements AutoCloseable {
             var packet = Tags.action("show");
             packet.putInt("slot", id);
             packet.putLong("rev", previous.getLong("rev"));
-            packet.put("view", selection.snapshot().tag(true));
+            packet.put("view", outgoingView().tag(true));
             session.send(packet);
         } else createLayout();
     }
@@ -171,8 +274,8 @@ final class DeskPanel implements AutoCloseable {
         var packet = Tags.action("new");
         packet.put("pose", nextPlacement().tag());
         packet.putString("name", deskField.isBlank() ? nextTitle() : deskField);
-        var view = selection.snapshot().tag(true);
-        view.putInt("tab", 0);
+        var view = outgoingView().tag(true);
+        if (selection.tab == 1) view.putInt("tab", 0);
         packet.put("view", view);
         session.send(packet);
     }
@@ -222,9 +325,19 @@ final class DeskPanel implements AutoCloseable {
         note(text, true);
     }
 
-    void success(String op, int count) {
+    void success(CompoundTag data) {
+        String op = data.getString("op");
+        if (op.startsWith("stage_")) {
+            if (op.equals("stage_create") && !selection.hasBoundStage()) {
+                String id = data.getString("stageId");
+                if (session.directory.stages.containsKey(id)) bindStage(id);
+                else createdStage = id;
+            }
+            note(t("done." + op, data.getString("name")), false);
+            return;
+        }
         if (op.equals("save")) {
-            if (saving != null && saving.selection().equals(selection.individual)
+            if (saving != null && saving.stageId().equals(selection.stageId) && saving.selection().equals(selection.individual)
                     && saving.groups().equals(selection.groupNames)) {
                 for (String key : saving.patch().getAllKeys()) {
                     if (saving.patch().getString(key).equals(selection.patch.getString(key))) {
@@ -237,7 +350,7 @@ final class DeskPanel implements AutoCloseable {
             return;
         }
         if (op.equals("delete_group")) groupField = "";
-        note(t("done." + op, count), false);
+        note(t("done." + op, data.getInt("count")), false);
         if (op.equals("delete_group")) refresh(GROUPS);
     }
 
@@ -259,6 +372,7 @@ final class DeskPanel implements AutoCloseable {
         mount.resize();
         if (tick >= noticeUntil) notice = "";
         boolean controlDrag = dashboard.dragging();
+        if (!controlDrag && pendingTiming != null) flushAutoSave();
         if (wasDragging && !controlDrag && !selection.patch.isEmpty()) autoSaveAt = tick;
         wasDragging = controlDrag;
         if (!busy && !selection.patch.isEmpty()) {
@@ -295,7 +409,7 @@ final class DeskPanel implements AutoCloseable {
         boolean editing = dashboard.dragging() || focus instanceof TextField && focus.isDescendantOf(mount.root);
         if (editing != localEdit || dirty && (!editing || tick - sentAt >= 2) || editing && tick - sentAt >= 20) {
             var request = message("view");
-            request.put("view", selection.snapshot().tag(true));
+            request.put("view", outgoingView().tag(true));
             request.putBoolean("holding", editing);
             session.send(request);
             dirty = false;

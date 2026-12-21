@@ -16,6 +16,7 @@ import net.minecraft.nbt.CompoundTag;
 
 final class Selection {
     int tab, filter, page, groupPage, layout;
+    String stageId = "";
     String search = "";
     final Set<UUID> individual = new LinkedHashSet<>();
     final Set<String> groupNames = new LinkedHashSet<>();
@@ -32,6 +33,7 @@ final class Selection {
 
     void load(DeskView view) {
         invalidate();
+        stageId = view.stageId();
         tab = view.tab();
         filter = view.filter();
         page = view.page();
@@ -42,24 +44,57 @@ final class Selection {
         individual.addAll(view.selection());
         groupNames.clear();
         groupNames.addAll(view.groups());
-        groupNames.retainAll(directory.groups.keySet());
         patch = view.patch().copy();
+        prune();
     }
 
     DeskView snapshot() {
         return new DeskView(tab, filter, page, groupPage, layout, search,
-                new LinkedHashSet<>(individual), new LinkedHashSet<>(groupNames), patch.copy());
+                new LinkedHashSet<>(individual), new LinkedHashSet<>(groupNames), patch.copy(), stageId);
+    }
+
+    boolean hasBoundStage() {
+        if (!stageId.isEmpty() && !directory.stages.containsKey(stageId)) bindStage("");
+        return !stageId.isEmpty();
+    }
+
+    String boundStageName() {
+        return directory.stages.getOrDefault(stageId, "");
+    }
+
+    void bindStage(String id) {
+        clear();
+        stageId = directory.stages.containsKey(id) ? id : "";
+        page = groupPage = filter = 0;
+        search = "";
+    }
+
+    boolean onStage(UUID id) {
+        var device = directory.devices.get(id);
+        return device != null && !stageId.isEmpty() && stageId.equals(device.stageId());
+    }
+
+    private void prune() {
+        if (!hasBoundStage()) {
+            clear();
+            return;
+        }
+        individual.removeIf(id -> !onStage(id));
+        groupNames.retainAll(directory.groups.keySet());
+        if (selected().isEmpty()) patch = new CompoundTag();
     }
 
     Set<UUID> selected() {
+        if (!hasBoundStage()) return Set.of();
         if (available == null) {
             available = groupNames.isEmpty() ? new LinkedHashSet<>(individual) : directory.members(groupNames);
-            available.retainAll(directory.devices.keySet());
+            available.removeIf(id -> !onStage(id));
         }
         return available;
     }
 
     List<DeviceInfo> targets() {
+        if (!hasBoundStage()) return List.of();
         if (targets == null) targets = selected().stream().map(directory.devices::get).toList();
         return targets;
     }
@@ -73,15 +108,16 @@ final class Selection {
 
     boolean directoryChanged() {
         var previous = targets;
-        boolean removed = groupNames.retainAll(directory.groups.keySet());
         invalidate();
-        return removed || previous == null || !previous.equals(targets());
+        prune();
+        return previous == null || !previous.equals(targets());
     }
 
     List<DeviceInfo> filtered() {
+        if (!hasBoundStage()) return List.of();
         String substring = search.toLowerCase(Locale.ROOT);
         String coordinates = substring.replace(" ", "");
-        return directory.sorted.stream().filter(d -> filter == 0 || d.kind().ordinal() + 1 == filter)
+        return directory.devicesInStage(stageId).stream().filter(d -> filter == 0 || d.kind().ordinal() + 1 == filter)
                 .filter(d -> substring.isEmpty() || Directory.label(d).toLowerCase(Locale.ROOT).contains(substring)
                         || d.pos().toShortString().replace(" ", "").contains(coordinates)).toList();
     }

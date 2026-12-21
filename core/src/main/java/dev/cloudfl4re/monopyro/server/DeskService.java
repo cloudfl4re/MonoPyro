@@ -3,9 +3,13 @@ package dev.cloudfl4re.monopyro.server;
 import dev.cloudfl4re.monopyro.api.DeskPose;
 import dev.cloudfl4re.monopyro.api.DeskView;
 import dev.cloudfl4re.monopyro.api.DeviceInfo;
+import dev.cloudfl4re.monopyro.api.DeviceKind;
 import dev.cloudfl4re.monopyro.api.StageAccess;
+import dev.cloudfl4re.monopyro.api.StageInfo;
 import dev.cloudfl4re.monopyro.api.Tags;
+import dev.cloudfl4re.monopyro.item.PyroBinderItem;
 import dev.cloudfl4re.monopyro.net.ConsolePacket;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -31,11 +35,21 @@ public final class DeskService {
 
     void directoryChanged() { directoryDirty = true; }
 
+    void clearStage(String stageId) {
+        for (var desk : data.desks.values()) {
+            if (!desk.view().stageId().equals(stageId)) continue;
+            desk.unbind();
+            data.setDirty();
+            broadcast(snapshot(desk));
+        }
+    }
+
     private void send(ServerPlayer player, CompoundTag tag) {
         PacketDistributor.sendToPlayer(player, new ConsolePacket(level.dimension().location(), tag));
     }
 
-    private void broadcast(CompoundTag tag) {
+    void broadcast(CompoundTag tag) {
+        if (subscribers.isEmpty()) return;
         for (var player : level.players()) {
             if (subscribers.contains(player.getUUID()) && StageAccess.manage(player)) send(player, tag);
         }
@@ -67,6 +81,11 @@ public final class DeskService {
             if (action.equals("hello")) {
                 subscribers.add(player.getUUID());
                 directory(player);
+                var dimensions = Stages.allActive();
+                for (var info : StageRegistry.of(level.getServer()).all()) {
+                    String stageId = info.id().toString();
+                    for (var kind : DeviceKind.values()) send(player, Performance.snapshot(dimensions, stageId, kind));
+                }
                 for (Desk desk : data.desks.values()) send(player, snapshot(desk));
                 send(player, Tags.action("ready"));
                 return;
@@ -83,6 +102,16 @@ public final class DeskService {
                 desk.edit(player, request.getLong("rev"));
                 if (!desk.visible() && !Set.of("show", "delete", "rename_desk").contains(action)) throw new StageError("stale");
             }
+            if (action.startsWith("stage_")) {
+                stageAction(player, request, action);
+                return;
+            }
+            if (action.equals("perform") || action.equals("timing")) {
+                String stageId = request.getString("stageId");
+                requireBinding(desk, stageId);
+                Performance.handle(stageId, action, request);
+                return;
+            }
             if (desk != null && action.equals("delete")) {
                 data.desks.remove(slot);
                 data.setDirty();
@@ -95,15 +124,15 @@ public final class DeskService {
                 switch (action) {
                     case "move" -> desk.move(DeskPose.read(request.getCompound("pose")));
                     case "lock" -> {
-                        if (request.contains("view")) desk.view(DeskView.read(request.getCompound("view")));
+                        if (request.contains("view")) desk.view(layoutView(request));
                         desk.lock();
                     }
                     case "rename_desk" -> desk.rename(request.getString("name").strip());
                     case "hide", "screen", "show" -> {
-                        if (request.contains("view")) desk.view(DeskView.read(request.getCompound("view")));
+                        if (request.contains("view")) desk.view(layoutView(request));
                         desk.show(action.equals("show"));
                     }
-                    case "view" -> desk.view(DeskView.read(request.getCompound("view")));
+                    case "view" -> desk.view(layoutView(request));
                     default -> operate(player, request, action, desk);
                 }
                 desk.changedBy(player, request.getBoolean("holding"));
@@ -123,6 +152,45 @@ public final class DeskService {
         }
     }
 
+    private void stageAction(ServerPlayer player, CompoundTag request, String action) {
+        var registry = StageRegistry.of(level.getServer());
+        String id = request.getString("stageId");
+        StageInfo target;
+        switch (action) {
+            case "stage_create" -> target = registry.create(request.getString("name"));
+            case "stage_rename" -> target = registry.rename(id, request.getString("name"));
+            case "stage_delete", "stage_binder" -> {
+                target = registry.byId(id);
+                if (target == null) throw new StageError("stage_not_found");
+                if (action.equals("stage_delete")) registry.delete(id);
+                else PyroBinderItem.giveOrUpdate(player, target);
+            }
+            default -> throw new StageError("invalid");
+        }
+        var reply = Tags.action("result");
+        reply.putInt("slot", request.getInt("slot"));
+        reply.putString("op", action);
+        reply.putString("stageId", target.id().toString());
+        reply.putString("name", target.name());
+        send(player, reply);
+    }
+
+    private DeskView layoutView(CompoundTag request) {
+        var view = DeskView.read(request.getCompound("view"));
+        if (view.stageId().isEmpty()) return view.unbound();
+        StageRegistry.of(level.getServer()).requireStage(view.stageId());
+        return view;
+    }
+
+    private void requireBinding(Desk desk, String stageId) {
+        var registry = StageRegistry.of(level.getServer());
+        registry.requireStage(stageId);
+        if (desk != null && !desk.view().stageId().equals(stageId)) {
+            registry.requireStage(desk.view().stageId());
+            throw new StageError("stage_mismatch");
+        }
+    }
+
     private void error(ServerPlayer player, StageError failure, int slot) {
         var reply = Tags.action("error");
         reply.putString("key", failure.key());
@@ -136,7 +204,7 @@ public final class DeskService {
         while (data.desks.containsKey(slot)) slot++;
         if (slot > 8) throw new StageError("limit");
         var desk = new Desk(slot, request.getString("name").strip(), DeskPose.read(request.getCompound("pose")),
-                DeskView.read(request.getCompound("view")));
+                layoutView(request));
         data.desks.put(slot, desk);
         data.setDirty();
         broadcast(snapshot(desk));
@@ -152,15 +220,21 @@ public final class DeskService {
     private void operate(ServerPlayer player, CompoundTag request, String action, Desk desk) {
         String name = request.getString("name").strip();
         var view = DeskView.read(request.getCompound("view"));
+        requireBinding(desk, view.stageId());
         int count;
         if (action.equals("create") || action.equals("delete_group")) {
             count = stage.group(action.equals("create") ? "create" : "delete", name, List.of());
         } else {
-            var devices = view.groups().isEmpty() ? stage.select(view.selection()) : stage.inGroups(view.groups());
+            if (!view.groups().isEmpty() && !view.selection().isEmpty()) throw new StageError("invalid");
+            var devices = view.groups().isEmpty() ? stage.select(view.selection()) : stage.inGroupsOnStage(view.groups(), view.stageId());
+            stage.requireBound(devices);
+            for (var device : devices) {
+                if (!view.stageId().equals(device.stageId())) throw new StageError("stage_mismatch");
+            }
             count = switch (action) {
                 case "rename" -> stage.rename(devices, name);
                 case "add", "remove" -> stage.group(action, name, devices);
-                case "preview", "save", "fire" -> stage.operate(action, devices, view.patch());
+                case "save" -> stage.operate(action, devices, view.patch());
                 default -> throw new StageError("invalid");
             };
         }
@@ -184,12 +258,27 @@ public final class DeskService {
     private void directory(ServerPlayer recipient) {
         var header = Tags.action("directory");
         header.put("groups", Tags.names(data.groups.keySet()));
+        var counts = new HashMap<String, Integer>();
+        for (var dimension : Stages.allActive()) {
+            for (var device : dimension.devices()) {
+                if (!device.isRemoved() && !device.stageId().isEmpty()) counts.merge(device.stageId(), 1, Integer::sum);
+            }
+        }
+        var stages = new ListTag();
+        for (var info : StageRegistry.of(level.getServer()).all()) {
+            var entry = new CompoundTag();
+            String id = info.id().toString();
+            entry.putString("id", id);
+            entry.putString("name", info.name());
+            entry.putInt("count", counts.getOrDefault(id, 0));
+            stages.add(entry);
+        }
+        header.put("stages", stages);
         deliver(recipient, header);
         var items = new ListTag();
         for (var device : stage.devices()) {
             var row = DeviceInfo.of(device).encode();
-            var names = data.groups.entrySet().stream().filter(e -> e.getValue().contains(device.id())).map(java.util.Map.Entry::getKey).toList();
-            row.put("groups", Tags.names(names));
+            row.put("groups", Tags.names(stage.groups(device.id())));
             items.add(row);
             if (items.size() == 24) {
                 page(recipient, items);

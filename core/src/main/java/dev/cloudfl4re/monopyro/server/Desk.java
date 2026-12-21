@@ -72,6 +72,14 @@ final class Desk {
     void show(boolean show) { visible = show; }
     void view(DeskView view) { this.view = view; }
 
+    void unbind() {
+        view = view.unbound();
+        lastWriter = null;
+        editor = null;
+        editorName = "";
+        revision++;
+    }
+
     CompoundTag saved() {
         var data = new CompoundTag();
         data.putInt("slot", slot);
